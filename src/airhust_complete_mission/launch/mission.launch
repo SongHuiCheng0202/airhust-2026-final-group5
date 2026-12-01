@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+    <rosparam command="load" file="$(find airhust_complete_mission)/config/mission.yaml" />
     <!-- 无人机出生点：起步区的 H 上，机头朝 +x -->
     <arg name="x" default="-9.5"/>
     <arg name="y" default="-4"/>
@@ -7,12 +8,10 @@
     <arg name="R" default="0"/>
     <arg name="P" default="0"/>
     <arg name="Y" default="0"/>
-
     <!-- 模型和地图 -->
     <arg name="vehicle" default="iris"/>
     <arg name="world" default="$(find airhust_complete_mission)/worlds/mission.world"/>
     <arg name="sdf" default="$(find simulation)/models/iris_down_cam/model.sdf"/>
-
     <!-- gazebo -->
     <arg name="gui" default="true"/>
     <arg name="debug" default="false"/>
@@ -55,7 +54,33 @@
         <arg name="respawn_mavros" value="$(arg respawn_mavros)"/>
     </include>
 
+    <!-- Gazebo 原有 Livox 雷达：注册到全局坐标系 -->
+    <include file="$(find simulation)/launch/cloud_register_mapping.launch">
+    	<arg name="lidar_topic" value="/livox/lidar"/>
+    	<arg name="lidar_msg_type" value="auto"/>
+    	<arg name="model_name" value="$(arg vehicle)"/>
+    	<arg name="map_frame" value="world"/>
+    	<arg name="tf_parent_frame" value="map"/>
+    	<arg name="publish_map_to_world_tf" value="true"/>
+    	<arg name="voxel_leaf_size" value="0.2"/>
+    	<arg name="min_range" value="0.8"/>
+    </include>
+
+
     <!-- 随机摆放柱子、门、方环、二维码和图片 -->
     <node if="$(arg randomize)" name="mission_spawner" pkg="airhust_complete_mission"
           type="spawn_random.py" output="screen"/>
+
+    <!-- C++点云聚类节点 -->
+    <node name="cloudpoint"
+          pkg="airhust_complete_mission"
+          type="cloudpoint"
+          output="screen"/>
+
+    <!-- 恢复 template，不删除 -->
+    <node name="template"
+          pkg="airhust_complete_mission"
+          type="template"
+          output="screen"/>
 </launch>
+
