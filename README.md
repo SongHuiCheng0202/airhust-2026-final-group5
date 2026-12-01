@@ -112,3 +112,51 @@
 ---
 
 ## 四、系统架构
+      ┌──────────────────────────┐
+      │  主控 mission（徐婧）      │──► /mavros/setpoint_raw/local
+      └────┬──────────┬──────────┘        （唯一控制出口，20 Hz）
+ /vision/*  │   /gate/* │  /avoid/*
+    ┌──────┴───┐ ┌─────┴──────┐ ┌────────┴───────┐
+    │ 视觉节点  │ │ 点云节点    │ │ 避障节点        │
+    │ (Python) │ │ (C++/PCL)  │ │ (C++/APF)      │
+    └──────────┘ └────────────┘ └────────────────┘
+
+    
+**为什么控制集中**：多个节点同时发 `setpoint` 会让飞机抽风；
+能力节点只发"建议"，主控做仲裁与降级。
+
+### 接口约定
+
+| 话题 | 类型 | 发布者 | 订阅者 | 频率 |
+|---|---|---|---|---|
+| `/mavros/setpoint_raw/local` | `PositionTarget` | 主控 | PX4 | 20 Hz |
+| `/mavros/state` | `mavros_msgs/State` | MAVROS | 全体 | 1 Hz |
+| `/mavros/local_position/odom` | `nav_msgs/Odometry` | MAVROS | 全体 | 50 Hz |
+| `/usb_cam/image_raw` | `sensor_msgs/Image` | 相机 | 视觉 | 30 Hz |
+| `/cloud_registered` | `sensor_msgs/PointCloud2` | 建图节点 | 点云/避障 | 10 Hz |
+| `/vision/qr` | `std_msgs/String` | 视觉 | 主控 | 2 Hz |
+| `/gate/center` | `geometry_msgs/PoseStamped` | 点云 | 主控 | 10 Hz |
+| `/avoid/offset` | `geometry_msgs/Vector3` | 避障 | 主控 | 10 Hz |
+
+**三条铁律**
+
+1. 只有主控发 `setpoint`；
+2. 坐标统一用 `odom`（相对出生点），`frame_id="map"`；
+3. 所有消息填 `stamp`，主控按 1 秒超时降级。
+
+---
+
+## 五、运行方式
+
+### 编译
+
+```bash
+git clone https://github.com/SongHuiCheng0202/airhust-2026-final-group5.git
+cd airhust-2026-final-group5
+
+source /opt/ros/noetic/setup.zsh
+catkin_make
+
+# 每次新终端
+source devel/setup.zsh
+export ROS_PACKAGE_PATH=$ROS_PACKAGE_PATH:$HOME/PX4-Autopilot:$HOME/PX4-Autopilot/Tools/sitl_gazebo
