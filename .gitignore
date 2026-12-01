@@ -1,0 +1,9 @@
+build/
+devel/
+install/
+__pycache__/
+*.pyc
+*.pt
+*.onnx
+.DS_Store
+*~
