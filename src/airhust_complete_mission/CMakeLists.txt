@@ -14,6 +14,7 @@ find_package(catkin REQUIRED COMPONENTS
   pcl_ros
   pcl_conversions
   message_generation
+  tf
 )
 find_package(PCL REQUIRED COMPONENTS common io filters segmentation surface kdtree features)
 
