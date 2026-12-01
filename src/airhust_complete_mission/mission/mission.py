@@ -15,7 +15,7 @@ from mavros_msgs.srv import CommandBool, SetMode
 from cv_bridge import CvBridge
 
 from vision_utils import decode_qr, PadYolo
-matcher = PadYolo("/home/airhust/runs/detect/train-2/weights/best.pt")
+matcher = PadYolo("/home/airhust/runs/detect/train-4/weights/best.pt")
 
 
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
@@ -204,6 +204,10 @@ def main():
         elif phase == "scan":
             if arrived(tgt):
                 if loop_count % 10 == 0 and latest["frame"] is not None:
+                    res = matcher.match(latest["frame"], min_inliers=15)
+                    cv2.imwrite("/tmp/train_%d_%d.png"
+                                % (drone["scan_idx"], drone["scan_n"]),
+                                latest["frame"])
                     res = matcher.match(latest["frame"], min_inliers=15)
                     if res:
                         h, w = latest["frame"].shape[:2]
