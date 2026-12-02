@@ -1,17 +1,7 @@
 <?xml version="1.0"?>
 <launch>
     <rosparam command="load" file="$(find pointcloud_hu)/config/pointcloud_hu.yaml" />
-    <!-- Gazebo 原有 Livox 雷达：注册到全局坐标系 -->
-    <include file="$(find simulation)/launch/cloud_register_mapping.launch">
-    	<arg name="lidar_topic" value="/livox/lidar"/>
-    	<arg name="lidar_msg_type" value="auto"/>
-    	<arg name="model_name" value="$(arg vehicle)"/>
-    	<arg name="map_frame" value="world"/>
-    	<arg name="tf_parent_frame" value="map"/>
-    	<arg name="publish_map_to_world_tf" value="true"/>
-    	<arg name="voxel_leaf_size" value="0.2"/>
-    	<arg name="min_range" value="0.8"/>
-    </include>
+
     <!-- C++点云聚类节点 -->
     <node name="cloudpoint"
           pkg="pointcloud_hu"
