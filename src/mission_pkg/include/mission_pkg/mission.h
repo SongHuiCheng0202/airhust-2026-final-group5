@@ -1,0 +1,475 @@
+#pragma once
+
+#include <cmath>
+#include <map>
+#include <string>
+
+#include <ros/ros.h>
+#include <std_msgs/String.h>
+#include <std_msgs/Float32.h>
+#include <geometry_msgs/Vector3.h>
+#include <geometry_msgs/PoseStamped.h>
+#include <mavros_msgs/CommandBool.h>
+#include <mavros_msgs/PositionTarget.h>
+#include <mavros_msgs/SetMode.h>
+#include <mavros_msgs/State.h>
+#include <nav_msgs/Odometry.h>
+#include <tf/transform_datatypes.h>
+
+#include <pointcloud_hu/cloudpoint_msg_set.h>
+
+// ==================== 相关参数 ====================
+
+#define ALTITUDE         1.2f
+#define VISION_ALTITUDE  1.4f
+#define SCAN_NUM         3
+#define SCAN_SAMPLES     8
+
+// 点云/环心是 Gazebo 世界系；odom = world + (WORLD_TO_LOCAL_X, WORLD_TO_LOCAL_Y)
+#define WORLD_TO_LOCAL_X  9.5f
+#define WORLD_TO_LOCAL_Y  4.0f
+
+// ==================== 飞控状态 ====================
+mavros_msgs::PositionTarget setpoint_raw;
+mavros_msgs::State current_state;
+
+tf::Quaternion quat;
+nav_msgs::Odometry local_pos;
+double roll, pitch, yaw;
+
+float init_position_x_take_off = 0;
+float init_position_y_take_off = 0;
+float init_position_z_take_off = 0;
+float init_yaw_take_off = 0;
+bool flag_init_position = false;
+
+ros::ServiceClient set_mode_client;
+
+void state_cb(const mavros_msgs::State::ConstPtr &msg)
+{
+	current_state = *msg;
+}
+
+void local_pos_cb(const nav_msgs::Odometry::ConstPtr &msg)
+{
+	local_pos = *msg;
+	tf::quaternionMsgToTF(local_pos.pose.pose.orientation, quat);
+	tf::Matrix3x3(quat).getRPY(roll, pitch, yaw);
+	if (flag_init_position == false && (local_pos.pose.pose.position.z != 0))
+	{
+		init_position_x_take_off = local_pos.pose.pose.position.x;
+		init_position_y_take_off = local_pos.pose.pose.position.y;
+		init_position_z_take_off = local_pos.pose.pose.position.z;
+		init_yaw_take_off = yaw;
+		flag_init_position = true;
+	}
+}
+
+// ==================== 通用工具 ====================
+bool data_fresh(ros::Time t, double timeout)
+{
+	return !t.isZero() && (ros::Time::now() - t).toSec() < timeout;
+}
+
+// ==================== 队友数据（订阅）====================
+geometry_msgs::Vector3 avoid_offset;
+ros::Time avoid_time;
+void avoid_cb(const geometry_msgs::Vector3::ConstPtr &msg)
+{
+	avoid_offset = *msg;
+	avoid_time = ros::Time::now();
+}
+
+pointcloud_hu::cloudpoint_msg_set gate_msg;   // ← 缓存整条消息
+ros::Time gate_time;                          // ← 收到时间
+
+void gate_cb(const pointcloud_hu::cloudpoint_msg_set::ConstPtr &msg)
+{
+	gate_msg = *msg;
+	gate_time = ros::Time::now();
+}
+bool get_ring_center(float &x, float &y, float &z)
+{
+	if (gate_msg.watpoints.empty())
+		return false;
+
+	for (size_t i = 0; i < gate_msg.watpoints.size(); i++)
+	{
+		const pointcloud_hu::PointWithNote &w = gate_msg.watpoints[i];
+		if (i == 0 || w.note == "ring_center")
+		{
+			x = w.point.x;
+			y = w.point.y;
+			z = w.point.z;
+		}
+		if (w.note == "ring_center")
+			break;
+	}
+	return true;
+}
+float gate_width = 0;
+ros::Time gate_width_time;
+void gate_width_cb(const std_msgs::Float32::ConstPtr &msg)
+{
+	gate_width = msg->data;
+	gate_width_time = ros::Time::now();
+}
+
+// ==================== 视觉数据（订阅）====================
+std::string vision_qr = "";
+std::string vision_pad = "";
+ros::Time vision_qr_time;
+ros::Time vision_pad_time;
+
+void vision_qr_cb(const std_msgs::String::ConstPtr &msg)
+{
+	vision_qr = msg->data;
+	vision_qr_time = ros::Time::now();
+}
+
+void vision_pad_cb(const std_msgs::String::ConstPtr &msg)
+{
+	vision_pad = msg->data;
+	vision_pad_time = ros::Time::now();
+}
+
+// ==================== 位置巡航（起飞点为原点）====================
+bool mission_pos_cruise_flag = false;
+bool mission_pos_cruise(float x, float y, float z, float target_yaw, float error_max)
+{
+	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
+	setpoint_raw.coordinate_frame = 1;
+	setpoint_raw.position.x = x + init_position_x_take_off;
+	setpoint_raw.position.y = y + init_position_y_take_off;
+	setpoint_raw.position.z = z + init_position_z_take_off;
+	setpoint_raw.yaw = target_yaw;
+
+	ROS_INFO("now (%.2f,%.2f,%.2f,%.2f) to ( %.2f, %.2f, %.2f, %.2f)",
+			 local_pos.pose.pose.position.x, local_pos.pose.pose.position.y,
+			 local_pos.pose.pose.position.z, yaw * 180.0 / M_PI,
+			 x, y, z, target_yaw * 180.0 / M_PI);
+
+	if (fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max &&
+		fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max &&
+		fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max &&
+		fabs(yaw - target_yaw) < 0.15)
+	{
+		return true;
+	}
+	return false;
+}
+
+// ==================== 悬停 ====================
+bool hover_started = false;
+ros::Time hover_last_time;
+float hover_x = 0, hover_y = 0, hover_z = 0, hover_yaw = 0;
+bool hover(float time_duration)
+{
+	if (!hover_started)
+	{
+		hover_last_time = ros::Time::now();
+		hover_started = true;
+		hover_x = local_pos.pose.pose.position.x;
+		hover_y = local_pos.pose.pose.position.y;
+		hover_z = local_pos.pose.pose.position.z;
+		hover_yaw = yaw;
+	}
+	ros::Duration elapsed = ros::Time::now() - hover_last_time;
+	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
+	setpoint_raw.coordinate_frame = 1;
+	setpoint_raw.position.x = hover_x;
+	setpoint_raw.position.y = hover_y;
+	setpoint_raw.position.z = hover_z;
+	setpoint_raw.yaw = hover_yaw;
+	if (elapsed.toSec() >= time_duration)
+	{
+		hover_started = false;
+		return true;
+	}
+	return false;
+}
+
+// ==================== 计时器 ====================
+ros::Time last_time;
+bool lib_time_init_flag = true;
+bool lib_time_record_func(float duration, ros::Time current_time)
+{
+	if (lib_time_init_flag)
+	{
+		last_time = current_time;
+		lib_time_init_flag = false;
+	}
+	if ((current_time - last_time).toSec() >= duration)
+	{
+		lib_time_init_flag = true;
+		return true;
+	}
+	return false;
+}
+
+// ==================== 降落（AUTO.LAND）====================
+bool land_requested = false;
+ros::Time land_start_time;
+bool mission_auto_land()
+{
+	if (!land_requested)
+	{
+		mavros_msgs::SetMode sm;
+		sm.request.custom_mode = "AUTO.LAND";
+		if (set_mode_client.call(sm))
+			ROS_INFO("请求 AUTO.LAND");
+		else
+			ROS_WARN("AUTO.LAND 请求失败");
+		land_requested = true;
+		land_start_time = ros::Time::now();
+	}
+	if (local_pos.pose.pose.position.z < 0.15 ||
+		(ros::Time::now() - land_start_time).toSec() > 20.0)
+	{
+		ROS_INFO("降落完成");
+		return true;
+	}
+	return false;
+}
+
+// ==================== 避障巡航（调用队友的 offset）====================
+bool mission_avoid_cruise(float x, float y, float z, float target_yaw, float error_max)
+{
+	if (data_fresh(avoid_time, 0.5))
+	{
+		x += avoid_offset.x;
+		y += avoid_offset.y;
+	}
+	else
+	{
+		ROS_WARN_THROTTLE(2.0, "无避障偏移数据，按名义点飞");
+	}
+	return mission_pos_cruise(x, y, z, target_yaw, error_max);
+}
+
+// ==================== 穿环（两步：对准 → 穿越）====================
+#define RING_ALT         1.2f      // 环心高度
+#define RING_CROSS_DIST  1.6f      // 穿过环后再前进多远
+
+float ring_cx = 0, ring_cy = 0, ring_cz = 0;
+bool ring_ready = false;
+
+// 第一步：飞到环心（水平对准）
+bool mission_align_ring(float fallback_x, float fallback_y, float error_max)
+{
+	if (ring_ready)
+		return true;
+
+	float gx = 0, gy = 0, gz = 0;
+	if (data_fresh(gate_time, 1.0) && get_ring_center(gx, gy, gz))
+	{
+		ring_cx = gx + WORLD_TO_LOCAL_X;      // ← 加转换
+		ring_cy = gy + WORLD_TO_LOCAL_Y;      // ← 加转换
+		ring_cz = gz;
+		ring_ready = true;
+		ROS_INFO("环心 world(%.2f, %.2f) -> odom(%.2f, %.2f)",
+				 gx, gy, ring_cx, ring_cy);
+	}
+	else
+	{
+		// 降级：用估计点对准（环区中线）
+		ring_cx = fallback_x;
+		ring_cy = fallback_y;
+		ring_cz = RING_ALT;
+		ROS_WARN_THROTTLE(2.0, "无环心数据，按降级点 (%.1f, %.1f) 对准", fallback_x, fallback_y);
+	}
+
+	if (mission_pos_cruise(ring_cx - init_position_x_take_off,
+						   ring_cy - init_position_y_take_off,
+						   RING_ALT, 0, error_max))
+	{
+		ROS_INFO("已对准环心，准备穿越");
+		return true;
+	}
+	return false;
+}
+
+// 第二步：沿 +x 直穿过去
+bool ring_crossed = false;
+bool mission_cross_ring(float error_max)
+{
+	if (ring_crossed)
+		return true;
+
+	float tx = ring_cx + RING_CROSS_DIST - init_position_x_take_off;
+	float ty = ring_cy - init_position_y_take_off;
+
+	if (mission_pos_cruise(tx, ty, RING_ALT, 0, error_max))
+	{
+		ROS_INFO("=== 穿环完成 ===");
+		ring_crossed = true;
+		return true;
+	}
+
+	ROS_INFO_THROTTLE(1.0, "穿越中 x=%.2f / 目标 %.2f",
+					  local_pos.pose.pose.position.x, ring_cx + RING_CROSS_DIST);
+	return false;
+}
+// ==================== 二维码解码 =====================
+std::string qr_name = "";
+bool mission_qr_decode(float x, float y, float z, float error_max)
+{
+	if (!mission_pos_cruise(x, y, z, 0, error_max))
+	{
+		return false;
+	}
+	if (!data_fresh(vision_qr_time, 5.0) || vision_qr.empty())
+	{
+		ROS_INFO_THROTTLE(1.0, "悬停等待二维码...");
+		return false;
+	}
+	qr_name = vision_qr;
+	ROS_INFO("QR 解出：%s", qr_name.c_str());
+	return true;
+}
+
+// ==================== 扫描一块板 =====================
+int scan_idx = 0;
+int scan_samples = 0;
+std::map<std::string, int> scan_votes;
+std::map<std::string, std::pair<float, float> > pad_map;
+
+void mission_scan_reset()
+{
+	scan_votes.clear();
+	scan_samples = 0;
+	lib_time_init_flag = true;
+}
+
+void mission_scan_begin()
+{
+	scan_idx = 0;
+	pad_map.clear();
+	mission_scan_reset();
+}
+
+// 扫一个点：到位后每 0.5 秒采一票，采满 SCAN_SAMPLES 后结算
+bool mission_scan_point(float x, float y, float z, float error_max)
+{
+	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
+	setpoint_raw.coordinate_frame = 1;
+	setpoint_raw.position.x = x + init_position_x_take_off;
+	setpoint_raw.position.y = y + init_position_y_take_off;
+	setpoint_raw.position.z = z + init_position_z_take_off;
+	setpoint_raw.yaw = 0;
+
+	bool arrived =
+		fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max &&
+		fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max &&
+		fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max;
+
+	if (!arrived)
+	{
+		return false;
+	}
+
+	// 每 0.5 秒采一票
+	if (lib_time_record_func(0.5, ros::Time::now()) &&
+		data_fresh(vision_pad_time, 1.5) && !vision_pad.empty())
+	{
+		scan_votes[vision_pad]++;
+		scan_samples++;
+		ROS_INFO("    采样 %d: %s", scan_samples, vision_pad.c_str());
+	}
+
+	if (scan_samples < SCAN_SAMPLES)
+	{
+		return false;
+	}
+
+	// 结算：票数最高，且要领先第二名
+	std::string best;
+	int best_n = 0, second_n = 0;
+	for (std::map<std::string, int>::iterator it = scan_votes.begin(); it != scan_votes.end(); ++it)
+	{
+		if (it->second > best_n)
+		{
+			second_n = best_n;
+			best_n = it->second;
+			best = it->first;
+		}
+		else if (it->second > second_n)
+		{
+			second_n = it->second;
+		}
+	}
+
+	if (best_n >= 5 && best_n > second_n)
+	{
+		pad_map[best] = std::make_pair(x, y);
+		ROS_INFO("  位置 (%.1f, %.1f) = %s（%d/%d 票）", x, y, best.c_str(), best_n, scan_samples);
+	}
+	else
+	{
+		ROS_WARN("  位置 (%.1f, %.1f) 区分度不足，记为未知", x, y);
+	}
+
+	mission_scan_reset();
+	return true;
+}
+
+// ==================== 三处互斥推断 + 选点 =====================
+const char *ALL_PADS[3] = {"doubao", "qianwen", "pangu"};
+
+void mission_deduce_missing(float (*pts)[3])
+{
+	if (pad_map.size() != 2)
+	{
+		return;
+	}
+	std::string missing = "";
+	int miss_cnt = 0;
+	for (int i = 0; i < 3; i++)
+	{
+		if (pad_map.find(ALL_PADS[i]) == pad_map.end())
+		{
+			missing = ALL_PADS[i];
+			miss_cnt++;
+		}
+	}
+	if (miss_cnt != 1)
+	{
+		return;
+	}
+	for (int i = 0; i < SCAN_NUM; i++)
+	{
+		bool used = false;
+		for (std::map<std::string, std::pair<float, float> >::iterator it = pad_map.begin();
+			 it != pad_map.end(); ++it)
+		{
+			if (fabs(it->second.first - pts[i][0]) < 0.1 &&
+				fabs(it->second.second - pts[i][1]) < 0.1)
+			{
+				used = true;
+				break;
+			}
+		}
+		if (!used)
+		{
+			pad_map[missing] = std::make_pair(pts[i][0], pts[i][1]);
+			ROS_INFO("  [一致性推断] 三处互斥，%s 必在 (%.1f, %.1f)",
+					 missing.c_str(), pts[i][0], pts[i][1]);
+			return;
+		}
+	}
+}
+
+// 选点：返回 true 表示找到了目标坐标
+bool mission_select_image(float *out_x, float *out_y)
+{
+	std::map<std::string, std::pair<float, float> >::iterator it = pad_map.find(qr_name);
+	if (it == pad_map.end())
+	{
+		ROS_WARN("QR=%s 没有对应图片", qr_name.c_str());
+		return false;
+	}
+	*out_x = it->second.first;
+	*out_y = it->second.second;
+	ROS_INFO("QR=%s -> 目标 (%.1f, %.1f)", qr_name.c_str(), *out_x, *out_y);
+	return true;
+}

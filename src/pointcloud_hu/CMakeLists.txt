@@ -39,7 +39,7 @@ generate_messages(
 
 catkin_package(
   INCLUDE_DIRS include
-  LIBRARIES ${PROJECT_NAME}
+  #LIBRARIES ${PROJECT_NAME}
   CATKIN_DEPENDS roscpp std_msgs sensor_msgs geometry_msgs pcl_ros pcl_conversions mavros_msgs nav_msgs tf airhust_complete_mission message_runtime
   DEPENDS PCL
 )

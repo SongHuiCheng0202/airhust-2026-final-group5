@@ -1,0 +1,3 @@
+<launch>
+  <node pkg="mission_pkg" type="mission_node" name="mission" output="screen"/>
+</launch>

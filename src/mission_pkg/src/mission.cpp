@@ -1,0 +1,313 @@
+#include <mission_pkg/mission.h>
+
+#include <clocale>
+#include <cstdlib>
+#include <iostream>
+
+using std::cout;
+using std::endl;
+
+// ==================== 全局 ====================
+int mission_num = 0;
+float if_debug = 1;
+float err_max = 0.25f;
+ros::Time last_request;
+
+// 视觉区三块板（odom 坐标）
+float scan_pts[SCAN_NUM][3] = {
+	{15.0f, 2.0f, VISION_ALTITUDE},
+	{15.0f, 0.0f, VISION_ALTITUDE},
+	{15.0f, -2.0f, VISION_ALTITUDE}};
+
+float target_img_x = 0;
+float target_img_y = 0;
+
+// 避障航点（odom，相对起飞点；避障区 task x 1~7 → odom 0.5~6.5）
+#define AVOID_WP_NUM 6
+float avoid_wps[AVOID_WP_NUM][2] = {
+	{0.5f, 1.0f},
+	{2.0f, 1.0f},
+	{3.5f, 1.0f},
+	{5.0f, 1.0f},
+	{6.5f, 1.0f},
+	{7.5f, 1.0f}};
+
+// 环区降级点（无点云时用）
+#define RING_FALLBACK_X 9.5f
+#define RING_FALLBACK_Y -0.5f
+
+// 二维码位置
+#define QR_X 13.0f
+#define QR_Y 0.0f
+
+void print_param()
+{
+	cout << "=== 控制参数 ===" << endl;
+	cout << "err_max: " << err_max << endl;
+	cout << "ALTITUDE: " << ALTITUDE << endl;
+	cout << "VISION_ALTITUDE: " << VISION_ALTITUDE << endl;
+	cout << "if_debug: " << if_debug << endl;
+}
+
+int main(int argc, char **argv)
+{
+	setlocale(LC_ALL, "");
+
+	ros::init(argc, argv, "mission");
+	ros::NodeHandle nh;
+
+	// ---------- 订阅 ----------
+	ros::Subscriber state_sub = nh.subscribe<mavros_msgs::State>("mavros/state", 10, state_cb);
+	ros::Subscriber local_pos_sub = nh.subscribe<nav_msgs::Odometry>("/mavros/local_position/odom", 10, local_pos_cb);
+
+	ros::Subscriber avoid_sub = nh.subscribe<geometry_msgs::Vector3>("/avoid/offset", 1, avoid_cb);
+	ros::Subscriber gate_sub = nh.subscribe<pointcloud_hu::cloudpoint_msg_set>("/point_topic", 1, gate_cb);
+
+	ros::Subscriber qr_sub = nh.subscribe<std_msgs::String>("/vision/qr", 1, vision_qr_cb);
+	ros::Subscriber pad_sub = nh.subscribe<std_msgs::String>("/vision/pad", 1, vision_pad_cb);
+
+	// ---------- 发布 ----------
+	ros::Publisher mavros_setpoint_pos_pub =
+		nh.advertise<mavros_msgs::PositionTarget>("/mavros/setpoint_raw/local", 100);
+	ros::Publisher phase_pub = nh.advertise<std_msgs::String>("/mission/phase", 1);
+
+	// ---------- 服务 ----------
+	ros::ServiceClient arming_client = nh.serviceClient<mavros_msgs::CommandBool>("mavros/cmd/arming");
+	set_mode_client = nh.serviceClient<mavros_msgs::SetMode>("mavros/set_mode");
+
+	ros::Rate rate(20);
+
+	nh.param<float>("err_max", err_max, 0.25);
+	nh.param<float>("if_debug", if_debug, 1);
+	print_param();
+
+	int choice = 0;
+	cout << "1 to go on , else to quit" << endl;
+	std::cin >> choice;
+	if (choice != 1)
+		return 0;
+
+	ros::spinOnce();
+	rate.sleep();
+
+	while (ros::ok() && !current_state.connected)
+	{
+		ros::spinOnce();
+		rate.sleep();
+	}
+
+	mavros_msgs::SetMode offb_set_mode;
+	offb_set_mode.request.custom_mode = "OFFBOARD";
+	mavros_msgs::CommandBool arm_cmd;
+	arm_cmd.request.value = true;
+	last_request = ros::Time::now();
+
+	// ==================== 起飞段 ====================
+	while (ros::ok())
+	{
+		if (current_state.mode != "OFFBOARD" && (ros::Time::now() - last_request > ros::Duration(3.0)))
+		{
+			if (if_debug == 1)
+			{
+				if (set_mode_client.call(offb_set_mode) && offb_set_mode.response.mode_sent)
+					ROS_INFO("Offboard enabled");
+			}
+			else
+			{
+				ROS_INFO("Waiting for OFFBOARD mode");
+			}
+			last_request = ros::Time::now();
+		}
+		else if (!current_state.armed && (ros::Time::now() - last_request > ros::Duration(3.0)))
+		{
+			if (arming_client.call(arm_cmd) && arm_cmd.response.success)
+				ROS_INFO("Vehicle armed");
+			last_request = ros::Time::now();
+		}
+
+		if (fabs(local_pos.pose.pose.position.z - ALTITUDE) < 0.2)
+		{
+			if (ros::Time::now() - last_request > ros::Duration(1.0))
+			{
+				mission_num = 1;
+				last_request = ros::Time::now();
+				break;
+			}
+		}
+
+		mission_pos_cruise(0, 0, ALTITUDE, 0, err_max);
+		mavros_setpoint_pos_pub.publish(setpoint_raw);
+		ros::spinOnce();
+		rate.sleep();
+	}
+
+	// ==================== 主任务段 ====================
+	std::string last_phase = "";
+
+	while (ros::ok())
+	{
+		ROS_WARN("mission_num = %d", mission_num);
+
+		// ---- 发布 phase ----
+		const char *ph = "DONE";
+		switch (mission_num)
+		{
+		case 1: ph = "TAKEOFF"; break;
+		case 2: ph = "AVOID";   break;
+		case 3:
+		case 4: ph = "RING";    break;
+		case 5: ph = "QR";      break;
+		case 6:
+		case 7: ph = "VISION";  break;
+		case 8: ph = "LAND";    break;
+		default: ph = "DONE";   break;
+		}
+		if (last_phase != ph)
+		{
+			std_msgs::String pm;
+			pm.data = ph;
+			phase_pub.publish(pm);
+			ROS_INFO("phase -> %s", ph);
+			last_phase = ph;
+		}
+
+		switch (mission_num)
+		{
+		// ========== 1：起飞稳定 ==========
+		case 1:
+			if (mission_pos_cruise(0, 0, ALTITUDE, 0, err_max))
+			{
+				if (lib_time_record_func(1.0, ros::Time::now()))
+				{
+					static int wp_init = 0;
+					(void)wp_init;
+					mission_num = 2;
+					last_request = ros::Time::now();
+				}
+			}
+			else if (ros::Time::now() - last_request >= ros::Duration(3.0))
+			{
+				mission_num = 2;
+				last_request = ros::Time::now();
+				lib_time_init_flag = true;
+			}
+			break;
+
+		// ========== 2：避障穿越 ==========
+		case 2:
+		{
+			static int awp = 0;
+			if (awp < AVOID_WP_NUM)
+			{
+				if (mission_avoid_cruise(avoid_wps[awp][0], avoid_wps[awp][1],
+										 ALTITUDE, 0, err_max))
+				{
+					ROS_INFO("避障航点 %d (%.1f, %.1f) 到达", awp,
+							 avoid_wps[awp][0], avoid_wps[awp][1]);
+					awp++;
+				}
+			}
+			else
+			{
+				ROS_INFO("=== 避障区穿越完成 ===");
+				mission_num = 3;
+				last_request = ros::Time::now();
+			}
+			break;
+		}
+
+		// ========== 3：对准环心 ==========
+		case 3:
+			if (mission_align_ring(RING_FALLBACK_X, RING_FALLBACK_Y, err_max))
+			{
+				mission_num = 4;
+				last_request = ros::Time::now();
+			}
+			break;
+
+		// ========== 4：穿越环 ==========
+		case 4:
+			if (mission_cross_ring(err_max))
+			{
+				mission_num = 5;
+				last_request = ros::Time::now();
+			}
+			break;
+
+		// ========== 5：二维码解码 ==========
+		case 5:
+			if (mission_qr_decode(QR_X, QR_Y, ALTITUDE, err_max))
+			{
+				mission_scan_begin();
+				mission_num = 6;
+				last_request = ros::Time::now();
+			}
+			break;
+
+		// ========== 6：扫描三块板 ==========
+		case 6:
+			if (scan_idx < SCAN_NUM)
+			{
+				if (mission_scan_point(scan_pts[scan_idx][0], scan_pts[scan_idx][1],
+									   scan_pts[scan_idx][2], err_max))
+				{
+					scan_idx++;
+				}
+			}
+			else
+			{
+				mission_deduce_missing(scan_pts);
+
+				ROS_INFO("扫描完成，识别 %d 类", (int)pad_map.size());
+				for (std::map<std::string, std::pair<float, float> >::iterator it = pad_map.begin();
+					 it != pad_map.end(); ++it)
+				{
+					ROS_INFO("  %s -> (%.1f, %.1f)", it->first.c_str(),
+							 it->second.first, it->second.second);
+				}
+
+				if (mission_select_image(&target_img_x, &target_img_y))
+					mission_num = 7;
+				else
+					mission_num = 8;
+
+				last_request = ros::Time::now();
+			}
+			break;
+
+		// ========== 7：飞到目标板 ==========
+		case 7:
+			if (mission_pos_cruise(target_img_x - init_position_x_take_off,
+								   target_img_y - init_position_y_take_off,
+								   VISION_ALTITUDE, 0, err_max))
+			{
+				ROS_INFO("=== 已到目标图片上方 (%.1f, %.1f) ===", target_img_x, target_img_y);
+				mission_num = 8;
+				last_request = ros::Time::now();
+			}
+			break;
+
+		// ========== 8：降落 ==========
+		case 8:
+			if (mission_auto_land())
+			{
+				mission_num = -1;
+			}
+			break;
+
+		default:
+			break;
+		}
+
+		mavros_setpoint_pos_pub.publish(setpoint_raw);
+		ros::spinOnce();
+		rate.sleep();
+
+		if (mission_num == -1)
+		{
+			ROS_INFO("=== 任务结束 ===");
+			return 0;
+		}
+	}
+	return 0;
+}
