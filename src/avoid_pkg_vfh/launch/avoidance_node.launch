@@ -1,0 +1,5 @@
+<launch>
+  <rosparam command="load" file="$(find avoid_pkg)/config/avoidance.yaml"/>
+  <node pkg="avoid_pkg" type="avoidance_node"
+        name="avoidance_node" output="screen"/>
+</launch>

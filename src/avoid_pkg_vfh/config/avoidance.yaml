@@ -1,0 +1,23 @@
+cloud_topic: /pipeline_denoised
+phase_topic: /mission/phase
+offset_topic: /avoid/offset
+
+# 激活距离、偏移限幅
+R_outside: 1.20
+max_offset: 0.50
+
+# VFH
+vfh_d_safe: 1.00
+vfh_delta: 10
+vfh_w_target: 1.0
+vfh_w_prev: 0.5
+vfh_w_clear: 0.3
+
+# 点云过滤
+z_band: 0.30
+min_obstacle_range: 0.25
+max_obstacle_range: 8.0
+
+# /pipeline_denoised 是 world 系时
+world_offset_x: 9.5
+world_offset_y: 4.0
