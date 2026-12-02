@@ -7,3 +7,4 @@ __pycache__/
 *.onnx
 .DS_Store
 *~
+*.pt
