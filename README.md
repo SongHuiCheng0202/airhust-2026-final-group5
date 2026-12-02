@@ -63,6 +63,14 @@
 - 判据：只接受距画面中心 < 140 px 的框（排除邻近目标误检），各类取中位数得分，
   最高者需领先次高 ≥ 8 分，否则拒识。
 
+  ### 视觉模型
+
+- 结构：YOLO11n，3 类（doubao / qianwen / pangu）
+- 训练数据：600 张合成图，由 `scripts/make_pad_dataset.py` 生成（贴图即标注）
+- 训练命令：`yolo detect train model=yolo11n.pt data=~/pad_dataset/data.yaml epochs=40 imgsz=416`
+- **权重下载**：[Releases · v1.0-model](https://github.com/SongHuiCheng0202/airhust-2026-final-group5/releases/tag/v1.0-model)
+- 放到本地后：`roslaunch vision_pkg vision.launch weights:=/abs/path/best.pt`
+
 ### 3.2 避障 · 势场法（刘静茹、张雨轩）
 
 | 项 | 状态 |
