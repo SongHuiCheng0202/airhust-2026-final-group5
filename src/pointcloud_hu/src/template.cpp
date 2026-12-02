@@ -1,5 +1,5 @@
-#include <mission.h>
-#include <airhust_complete_mission/cloudpoint_msg_set.h>
+#include <pointcloud_hu.h>
+#include <pointcloud_hu/cloudpoint_msg_set.h>
 
 #include <clocale>
 #include <cstdlib>
@@ -166,7 +166,7 @@ int watch_msg_cnt = 0;
 ros::Time wait_start;
 int retry_count = 0;
 
-void ring_cb(const airhust_complete_mission::cloudpoint_msg_set::ConstPtr &msg)
+void ring_cb(const pointcloud_hu::cloudpoint_msg_set::ConstPtr &msg)
 {
   if (msg->watpoints.empty())
   {
@@ -396,7 +396,7 @@ int main(int argc, char **argv)
   ros::Subscriber local_pos_sub = nh.subscribe<nav_msgs::Odometry>("/mavros/local_position/odom", 10, local_pos_cb);
 
   // 订阅点云给出的环心
-  ros::Subscriber ring_sub = nh.subscribe<airhust_complete_mission::cloudpoint_msg_set>("/point_topic", 10, ring_cb);
+  ros::Subscriber ring_sub = nh.subscribe<pointcloud_hu::cloudpoint_msg_set>("/point_topic", 10, ring_cb);
 
   // 发布无人机多维控制话题
   ros::Publisher mavros_setpoint_pos_pub = nh.advertise<mavros_msgs::PositionTarget>("/mavros/setpoint_raw/local", 100);
