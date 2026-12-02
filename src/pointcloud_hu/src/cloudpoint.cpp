@@ -10,8 +10,8 @@
 #include <ros/ros.h>
 #include <sensor_msgs/PointCloud2.h>
 #include <std_msgs/Header.h>
-#include <airhust_complete_mission/cloudpoint_msg_set.h>
-#include <airhust_complete_mission/PointWithNote.h>
+#include <pointcloud_hu/cloudpoint_msg_set.h>
+#include <pointcloud_hu/PointWithNote.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -166,7 +166,7 @@ void point_publish(const Cloud& cloud,
   (void)clusters;   // 这一版不用聚簇结果，留着只是为了不改回调里的调用
   (void)header;
 
-  airhust_complete_mission::cloudpoint_msg_set po_msg;
+  pointcloud_hu::cloudpoint_msg_set po_msg;
   po_msg.header.stamp = ros::Time::now();
   po_msg.header.frame_id = "world";
 
@@ -198,7 +198,7 @@ void point_publish(const Cloud& cloud,
     Eigen::Vector4f c;
     pcl::compute3DCentroid(roi, c);   // 对称的方框，质心就是孔中心
 
-    airhust_complete_mission::PointWithNote p1;
+    pointcloud_hu::PointWithNote p1;
     p1.point.x = c[0];
     p1.point.y = c[1];
     p1.point.z = kRingZ;              // 高度用设定值，不参与计算
@@ -305,7 +305,7 @@ int main(int argc, char** argv) {
   */
   pub_denoised = nh.advertise<sensor_msgs::PointCloud2>("/pipeline_denoised", 1, true);
   pub_result = nh.advertise<sensor_msgs::PointCloud2>("/pipeline_result", 1, true);
-  pub_msg = nh.advertise<airhust_complete_mission::cloudpoint_msg_set>("/point_topic",10);
+  pub_msg = nh.advertise<pointcloud_hu::cloudpoint_msg_set>("/point_topic",10);
   auto sub = nh.subscribe("/cloud_registered", 1, cloudCallback);
   ROS_INFO("s07_pipeline: subscribed /cloud_registered");
   ros::spin();
