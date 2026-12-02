@@ -1,0 +1,6 @@
+<launch>
+  <arg name="weights" default="$(find vision_pkg)/weights/best.pt"/>
+  <node pkg="vision_pkg" type="vision_node.py" name="vision" output="screen">
+    <param name="weights" value="$(arg weights)"/>
+  </node>
+</launch>
