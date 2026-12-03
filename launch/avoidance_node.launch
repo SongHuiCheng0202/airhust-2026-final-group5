@@ -1,0 +1,7 @@
+<launch>
+    <!-- 加载参数 -->
+    <rosparam command="load" file="$(find avoid_pkg)/config/params.yaml" />
+
+    <!-- 启动避障与穿门节点 -->
+    <node name="avoidance_node" pkg="avoid_pkg" type="avoidance_node" output="screen" />
+</launch>

@@ -1,0 +1,181 @@
+#include "avoid_pkg/avoidance_node.h"
+#include <cmath>
+
+AvoidanceNode::AvoidanceNode() : nh_("~") {
+    // 加载参数
+    nh_.param("safe_distance", safe_distance_, 1.5);
+    nh_.param("k_att", k_att_, 1.0);
+    nh_.param("k_rep", k_rep_, 10.0);
+    nh_.param("k_tan", k_tan_, 3.0);
+    nh_.param("max_force", max_force_, 2.0);
+    nh_.param("filter_alpha", filter_alpha_, 0.3);
+    nh_.param("goal_threshold", goal_threshold_, 1.0);
+    nh_.param("goal_x", goal_x_, 7.0);
+    nh_.param("goal_y", goal_y_, -3.0);
+    nh_.param("ring_smooth_alpha", ring_smooth_alpha_, 0.3);
+    nh_.param("ring_max_step", ring_max_step_, 0.1);
+
+    latest_cloud_.reset(new pcl::PointCloud<pcl::PointXYZ>());
+    last_offset_ = Eigen::Vector3d(0, 0, 0);
+    has_valid_ring_ = false;
+
+    // 订阅与发布 (话题名已按队友要求修改)
+    cloud_sub_ = nh_.subscribe("", 1, &AvoidanceNode::cloudCallback, this);
+    odom_sub_ = nh_.subscribe("/mavros/local_position/odom", 1, &AvoidanceNode::odomCallback, this);
+    phase_sub_ = nh_.subscribe("/mission/phase", 1, &AvoidanceNode::phaseCallback, this);
+    
+    // 订阅队友发的环心，注意：如果队友发的是 PointStamped，请把类型和回调改一下
+    ring_sub_ = nh_.subscribe("/point_topic", 1, &AvoidanceNode::ringCallback, this);
+
+    avoid_pub_ = nh_.advertise<geometry_msgs::Vector3>("/avoid/offset", 10);
+    target_pub_ = nh_.advertise<geometry_msgs::PoseStamped>("/gate/center", 10); 
+}
+
+void AvoidanceNode::odomCallback(const nav_msgs::Odometry::ConstPtr& msg) {
+    current_position_ = Eigen::Vector3d(msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z);
+}
+
+void AvoidanceNode::cloudCallback(const sensor_msgs::PointCloud2::ConstPtr& msg) {
+    pcl::fromROSMsg(*msg, *latest_cloud_);
+    last_cloud_time_ = ros::Time::now();
+}
+
+void AvoidanceNode::phaseCallback(const std_msgs::String::ConstPtr& msg) {
+    current_phase_ = msg->data;
+}
+
+// 收到队友发来的环心点
+void AvoidanceNode::ringCallback(const geometry_msgs::PoseStamped::ConstPtr& msg) {
+    latest_ring_target_ = *msg;
+    has_valid_ring_ = true;
+}
+
+// ========== 人工势场法 (带目标距离衰减) ==========
+geometry_msgs::Vector3 AvoidanceNode::calculateAPF(const Eigen::Vector3d& current_pos) {
+    Eigen::Vector3d goal_pos(goal_x_, goal_y_, current_pos.z());
+    Eigen::Vector3d vec_to_goal = goal_pos - current_pos;
+    double dist_to_goal = vec_to_goal.norm();
+
+    // 1. 引力
+    Eigen::Vector3d f_att = k_att_ * vec_to_goal;
+    if (f_att.norm() > max_force_) f_att = f_att.normalized() * max_force_;
+
+    // 2. 改进的斥力
+    Eigen::Vector3d f_rep(0, 0, 0), f_tan(0, 0, 0);
+    if (!latest_cloud_->empty()) {
+        pcl::KdTreeFLANN<pcl::PointXYZ> kdtree;
+        kdtree.setInputCloud(latest_cloud_);
+        pcl::PointXYZ sp; sp.x = current_pos.x(); sp.y = current_pos.y(); sp.z = current_pos.z();
+        std::vector<int> idx; std::vector<float> dist_sq;
+        
+        if (kdtree.radiusSearch(sp, safe_distance_, idx, dist_sq) > 0) {
+            for (size_t i = 0; i < idx.size(); ++i) {
+                pcl::PointXYZ pt = latest_cloud_->points[idx[i]];
+                if (pt.z < 0.2 || pt.z > 2.0) continue;
+
+                Eigen::Vector3d obs(pt.x, pt.y, pt.z);
+                Eigen::Vector3d vec_to_obs = obs - current_pos; vec_to_obs.z() = 0;
+                double dist_to_obs = vec_to_obs.norm();
+                if (dist_to_obs < 0.3) dist_to_obs = 0.3;
+                if (dist_to_obs > safe_distance_) continue;
+
+                Eigen::Vector3d dir = vec_to_obs.normalized();
+                
+                // 核心改进：目标距离因子衰减
+                double goal_factor = 1.0;
+                if (dist_to_goal < goal_threshold_) {
+                    goal_factor = std::pow(dist_to_goal / goal_threshold_, 2.0); 
+                }
+
+                double mag = k_rep_ * (1.0 / dist_to_obs - 1.0 / safe_distance_) * (1.0 / (dist_to_obs * dist_to_obs)) * goal_factor;
+                if (mag > max_force_ * 1.5) mag = max_force_ * 1.5;
+                
+                f_rep += dir * mag;
+
+                // 切向力
+                Eigen::Vector3d dir_tan(-dir.y(), dir.x(), 0); 
+                if (dir_tan.dot(vec_to_goal.normalized()) < 0) dir_tan = -dir_tan; 
+                f_tan += dir_tan * (k_tan_ * mag);
+            }
+        }
+    }
+
+    // 3. 合力与低通滤波
+    Eigen::Vector3d f_total = f_att + f_rep + f_tan;
+    if (f_total.norm() > max_force_) f_total = f_total.normalized() * max_force_;
+    f_total = filter_alpha_ * f_total + (1.0 - filter_alpha_) * last_offset_;
+    last_offset_ = f_total;
+
+    geometry_msgs::Vector3 msg;
+    msg.x = f_total.x(); msg.y = f_total.y(); msg.z = 0.0;
+    return msg;
+}
+
+// ========== 环心平滑函数 ==========
+geometry_msgs::PoseStamped AvoidanceNode::smoothRingCenter(const geometry_msgs::PoseStamped& new_ring) {
+    geometry_msgs::PoseStamped out = new_ring;
+    
+    // 确保接收到的数据不是0点
+    if (has_valid_ring_ && latest_ring_target_.pose.position.x != 0) {
+        static geometry_msgs::PoseStamped last_out = new_ring;
+        
+        // 1. 低通滤波
+        double sx = ring_smooth_alpha_ * new_ring.pose.position.x + (1.0 - ring_smooth_alpha_) * last_out.pose.position.x;
+        double sy = ring_smooth_alpha_ * new_ring.pose.position.y + (1.0 - ring_smooth_alpha_) * last_out.pose.position.y;
+        double sz = ring_smooth_alpha_ * new_ring.pose.position.z + (1.0 - ring_smooth_alpha_) * last_out.pose.position.z;
+
+        // 2. 步长限幅
+        double dx = sx - last_out.pose.position.x;
+        double dy = sy - last_out.pose.position.y;
+        double dz = sz - last_out.pose.position.z;
+        double dist = std::sqrt(dx*dx + dy*dy + dz*dz);
+        
+        if (dist > ring_max_step_) {
+            dx = dx / dist * ring_max_step_;
+            dy = dy / dist * ring_max_step_;
+            dz = dz / dist * ring_max_step_;
+        }
+
+        out.pose.position.x = last_out.pose.position.x + dx;
+        out.pose.position.y = last_out.pose.position.y + dy;
+        out.pose.position.z = last_out.pose.position.z + dz;
+        
+        out.header.frame_id = "map";
+        out.pose.orientation.w = 1.0;
+        last_out = out;
+    }
+    return out;
+}
+
+// ========== 主循环 ==========
+void AvoidanceNode::run() {
+    ros::Rate rate(10); 
+    while (ros::ok()) {
+        ros::spinOnce();
+        bool cloud_fresh = (ros::Time::now() - last_cloud_time_).toSec() < 0.5;
+
+        if (current_phase_ =="AVOID") {
+            if (cloud_fresh) {
+                geometry_msgs::Vector3 offset = calculateAPF(current_position_);
+                avoid_pub_.publish(offset);
+            }
+        } 
+        else if (current_phase_ == "RING") { // 只用穿环
+            if (has_valid_ring_) {
+                // 收到队友发来的点后，做平滑处理再发给主控
+                geometry_msgs::PoseStamped smooth_ring = smoothRingCenter(latest_ring_target_);
+                target_pub_.publish(smooth_ring);
+            }
+        }
+        
+        rate.sleep();
+    }
+}
+
+int main(int argc, char** argv) {
+    ros::init(argc, argv, "avoidance_node");
+    AvoidanceNode node;
+    node.run();
+    return 0;
+}
+   
