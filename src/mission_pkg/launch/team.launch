@@ -1,0 +1,18 @@
+<launch>
+  <!-- ========== 点云流水线 ========== -->
+  <node pkg="pointcloud_hu" type="cloudpoint" name="cloudpoint" output="screen"/>
+
+  <!-- ========== 避障（VFH）========== -->
+  <include file="$(find avoid_pkg)/launch/avoidance_node.launch"/>
+
+  <!-- ========== 视觉 ========== -->
+  <node pkg="vision_pkg" type="vision_node.py" name="vision" output="screen">
+    <param name="weights" value="/home/airhust/runs/detect/train-4/weights/best.pt"/>
+  </node>
+
+  <!-- ========== 主控（唯一 setpoint 发布者）========== -->
+  <node pkg="mission_pkg" type="mission_node" name="mission" output="screen">
+    <param name="if_debug" value="1"/>
+    <param name="err_max"  value="0.25"/>
+  </node>
+</launch>
