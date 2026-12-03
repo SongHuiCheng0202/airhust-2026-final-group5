@@ -42,8 +42,8 @@ float z_band             = 0.30f;
 float min_obstacle_range = 0.25f;
 float max_obstacle_range = 8.00f;
 
-float world_offset_x = 9.5f;
-float world_offset_y = 4.0f;
+float world_offset_x = 0.0f;
+float world_offset_y = 0.0f;
 
 std::string phase = "TAKEOFF";
 
@@ -323,8 +323,8 @@ int main(int argc, char** argv)
     nh.param<float>("min_obstacle_range", min_obstacle_range, 0.25f);
     nh.param<float>("max_obstacle_range", max_obstacle_range, 8.00f);
 
-    nh.param<float>("world_offset_x", world_offset_x, 9.5f);
-    nh.param<float>("world_offset_y", world_offset_y, 4.0f);
+    nh.param<float>("world_offset_x", world_offset_x, 0.0f);
+    nh.param<float>("world_offset_y", world_offset_y, 0.0f);
 
     ros::Subscriber phase_sub =
         nh.subscribe<std_msgs::String>(phase_topic, 10, phase_cb);
