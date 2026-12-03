@@ -30,7 +30,7 @@ float avoid_wps[AVOID_WP_NUM][2] = {
 	{3.5f, 1.0f},
 	{5.0f, 1.0f},
 	{6.5f, 1.0f},
-	{7.5f, 1.0f}};
+	{7.0f, 1.0f}};
 
 // 环区降级点（无点云时用）
 #define RING_FALLBACK_X 9.5f
@@ -79,13 +79,24 @@ int main(int argc, char **argv)
 
 	nh.param<float>("err_max", err_max, 0.25);
 	nh.param<float>("if_debug", if_debug, 1);
+	
+	bool auto_start = true;                        
+	nh.param<bool>("auto_start", auto_start, true); 
+	
 	print_param();
 
-	int choice = 0;
-	cout << "1 to go on , else to quit" << endl;
-	std::cin >> choice;
-	if (choice != 1)
-		return 0;
+	if (!auto_start)
+	{
+		int choice = 0;
+		cout << "1 to go on , else to quit" << endl;
+		std::cin >> choice;
+		if (choice != 1)
+			return 0;
+	}
+	else
+	{
+		cout << "auto_start = true，直接起飞" << endl;
+	}
 
 	ros::spinOnce();
 	rate.sleep();
@@ -218,13 +229,12 @@ int main(int argc, char **argv)
 
 		// ========== 3：对准环心 ==========
 		case 3:
-			if (mission_align_ring(RING_FALLBACK_X, RING_FALLBACK_Y, err_max))
+			if (mission_align_ring(err_max))
 			{
 				mission_num = 4;
 				last_request = ros::Time::now();
 			}
 			break;
-
 		// ========== 4：穿越环 ==========
 		case 4:
 			if (mission_cross_ring(err_max))

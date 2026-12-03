@@ -3,11 +3,11 @@ phase_topic: /mission/phase
 offset_topic: /avoid/offset
 
 # 激活距离、偏移限幅
-R_outside: 1.20
-max_offset: 0.50
+R_outside: 1.60 # before:120
+max_offset: 0.90  # before:0.50
 
 # VFH
-vfh_d_safe: 1.00
+vfh_d_safe: 0.80 # before:1.00
 vfh_delta: 10
 vfh_w_target: 1.0
 vfh_w_prev: 0.5

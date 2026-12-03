@@ -14,5 +14,6 @@
   <node pkg="mission_pkg" type="mission_node" name="mission" output="screen">
     <param name="if_debug" value="1"/>
     <param name="err_max"  value="0.25"/>
+    <param name="auto_start" value="true"/>
   </node>
 </launch>
