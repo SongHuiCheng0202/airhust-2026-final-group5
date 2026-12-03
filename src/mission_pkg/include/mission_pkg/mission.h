@@ -158,6 +158,7 @@ void vision_pad_cb(const std_msgs::String::ConstPtr &msg)
 bool mission_pos_cruise_flag = false;
 bool mission_pos_cruise(float x, float y, float z, float target_yaw, float error_max)
 {
+	// 控制位置和偏航角
 	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
 	setpoint_raw.coordinate_frame = 1;
 	setpoint_raw.position.x = x + init_position_x_take_off;
@@ -190,6 +191,7 @@ bool hover(float time_duration)
 	{
 		hover_last_time = ros::Time::now();
 		hover_started = true;
+		// 相对起飞原点的坐标系
 		hover_x = local_pos.pose.pose.position.x;
 		hover_y = local_pos.pose.pose.position.y;
 		hover_z = local_pos.pose.pose.position.z;
@@ -210,7 +212,7 @@ bool hover(float time_duration)
 	return false;
 }
 
-// ==================== 计时器 ====================
+// ==================== 非阻塞计时器 ====================
 ros::Time last_time;
 bool lib_time_init_flag = true;
 bool lib_time_record_func(float duration, ros::Time current_time)

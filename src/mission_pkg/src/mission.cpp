@@ -80,6 +80,7 @@ int main(int argc, char **argv)
 	nh.param<float>("err_max", err_max, 0.25);
 	nh.param<float>("if_debug", if_debug, 1);
 	
+	// 这个是因为team.launch的时候日志刷新会覆盖1 to go on ，所以就让他自动起飞了
 	bool auto_start = true;                        
 	nh.param<bool>("auto_start", auto_start, true); 
 	
@@ -113,7 +114,9 @@ int main(int argc, char **argv)
 	arm_cmd.request.value = true;
 	last_request = ros::Time::now();
 
+	// ====================+++++++====================
 	// ==================== 起飞段 ====================
+	// ====================+++++++====================
 	while (ros::ok())
 	{
 		if (current_state.mode != "OFFBOARD" && (ros::Time::now() - last_request > ros::Duration(3.0)))
@@ -161,6 +164,7 @@ int main(int argc, char **argv)
 
 		// ---- 发布 phase ----
 		const char *ph = "DONE";
+		// 状态映射，给其他节点看的
 		switch (mission_num)
 		{
 		case 1: ph = "TAKEOFF"; break;
@@ -173,6 +177,8 @@ int main(int argc, char **argv)
 		case 8: ph = "LAND";    break;
 		default: ph = "DONE";   break;
 		}
+		
+		// 这里是判断状态改变才发消息，节省带宽
 		if (last_phase != ph)
 		{
 			std_msgs::String pm;
@@ -188,20 +194,24 @@ int main(int argc, char **argv)
 		case 1:
 			if (mission_pos_cruise(0, 0, ALTITUDE, 0, err_max))
 			{
-				if (lib_time_record_func(1.0, ros::Time::now()))
+				//不知道这里ai为什么没用hover函数，但是也能跑就先不管了
+				// 可能会有errmax的偏差，所以我把时间调长一点
+				if (lib_time_record_func(3.5, ros::Time::now()))
 				{
+					
 					static int wp_init = 0;
 					(void)wp_init;
 					mission_num = 2;
 					last_request = ros::Time::now();
 				}
 			}
-			else if (ros::Time::now() - last_request >= ros::Duration(3.0))
+			/*else if (ros::Time::now() - last_request >= ros::Duration(3.0))
 			{
+		//这一段好像是容错，如果一直达不到目标高度就先不管了，进下一步。好像没啥用，我先注释了
 				mission_num = 2;
 				last_request = ros::Time::now();
 				lib_time_init_flag = true;
-			}
+			}*/
 			break;
 
 		// ========== 2：避障穿越 ==========
