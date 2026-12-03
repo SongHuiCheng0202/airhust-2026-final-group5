@@ -18,6 +18,6 @@ z_band: 0.30
 min_obstacle_range: 0.25
 max_obstacle_range: 8.0
 
-# /pipeline_denoised 是 world 系时
-world_offset_x: 9.5
-world_offset_y: 4.0
+#/pipeline_denoised为本地系时
+world_offset_x: 0.0
+world_offset_y: 0.0
