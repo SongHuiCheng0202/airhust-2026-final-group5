@@ -170,11 +170,12 @@ int main(int argc, char **argv)
 		case 1: ph = "TAKEOFF"; break;
 		case 2: ph = "AVOID";   break;
 		case 3:
-		case 4: ph = "RING";    break;
-		case 5: ph = "QR";      break;
-		case 6:
-		case 7: ph = "VISION";  break;
-		case 8: ph = "LAND";    break;
+		case 4:
+		case 5: ph = "RING";    break;
+		case 6: ph = "QR";      break;
+		case 7:
+		case 8: ph = "VISION";  break;
+		case 9: ph = "LAND";    break;
 		default: ph = "DONE";   break;
 		}
 		
@@ -239,23 +240,31 @@ int main(int argc, char **argv)
 
 		// ========== 3：对准环心 ==========
 		case 3:
-			if (mission_align_ring(err_max))
+			if (mission_ring_prepare(err_max))
 			{
 				mission_num = 4;
 				last_request = ros::Time::now();
 			}
 			break;
-		// ========== 4：穿越环 ==========
+		// ========== 4：飞到环前点 ==========
 		case 4:
-			if (mission_cross_ring(err_max))
+			if (mission_ring_approach(err_max))
 			{
 				mission_num = 5;
 				last_request = ros::Time::now();
 			}
 			break;
 
-		// ========== 5：二维码解码 ==========
+		// ========== 5：穿到环后点 ==========
 		case 5:
+			if (mission_ring_through(err_max))
+			{
+				mission_num = 6;
+				last_request = ros::Time::now();
+			}
+			break;
+		// ========== 6：二维码解码 ==========
+		case 6:
 			if (mission_qr_decode(QR_X, QR_Y, ALTITUDE, err_max))
 			{
 				mission_scan_begin();
@@ -264,8 +273,8 @@ int main(int argc, char **argv)
 			}
 			break;
 
-		// ========== 6：扫描三块板 ==========
-		case 6:
+		// ========== 7：扫描三块板 ==========
+		case 7:
 			if (scan_idx < SCAN_NUM)
 			{
 				if (mission_scan_point(scan_pts[scan_idx][0], scan_pts[scan_idx][1],
@@ -295,8 +304,8 @@ int main(int argc, char **argv)
 			}
 			break;
 
-		// ========== 7：飞到目标板 ==========
-		case 7:
+		// ========== 8：飞到目标板 ==========
+		case 8:
 			if (mission_pos_cruise(target_img_x - init_position_x_take_off,
 								   target_img_y - init_position_y_take_off,
 								   VISION_ALTITUDE, 0, err_max))
@@ -307,8 +316,8 @@ int main(int argc, char **argv)
 			}
 			break;
 
-		// ========== 8：降落 ==========
-		case 8:
+		// ========== 9：降落 ==========
+		case 9:
 			if (mission_auto_land())
 			{
 				mission_num = -1;

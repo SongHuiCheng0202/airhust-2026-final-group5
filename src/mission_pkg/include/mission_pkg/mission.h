@@ -31,24 +31,26 @@
 
 // ==================== 环区范围（odom 坐标）====================
 
-#define RING_ALT         1.2f      // 环心高度
-#define RING_CROSS_DIST  1.6f      // 穿过环后再前进多远
+#define RING_ALT         1.2f
+#define RING_PRE_DIST    1.3f      // 环前点：环心前 1.3m
+#define RING_POST_DIST   1.2f      // 环后点：环心后 1.2m
+#define RING_WAIT_TIME   10.0      // 等环心最长时间
+#define RING_STAGE_TIME  15.0      // 每段超时
 
-// 环区范围（odom 坐标）
-#define RING_ENTRY_X   8.0f        // 环区入口
-#define RING_ENTRY_Y  -0.5f        // 环区中线（task y=-4.5）
+// 环区范围（odom）
+#define RING_ENTRY_X   7.8f
+#define RING_ENTRY_Y  -0.5f
 #define RING_X_MIN     7.0f
 #define RING_X_MAX    12.0f
-#define RING_Y_MIN    -1.40f       // task -3.7 ~ -5.3 换算
+#define RING_Y_MIN    -1.40f
 #define RING_Y_MAX     0.40f
 
-// 世界系 -> odom 的平移量（点云/环心是世界系）
+// 点云 -> odom（世界系时 9.5/4.0；本地系时 0/0）
 #define WORLD_TO_LOCAL_X  9.5f
 #define WORLD_TO_LOCAL_Y  4.0f
 
-float ring_cx = 0, ring_cy = 0, ring_cz = 0;
-bool ring_ready = false;
-bool ring_crossed = false;
+float ring_cx = 0, ring_cy = 0, ring_z = RING_ALT;
+bool  ring_ready = false;
 
 // ==================== 飞控状态 ====================
 mavros_msgs::PositionTarget setpoint_raw;
@@ -272,129 +274,123 @@ bool mission_avoid_cruise(float x, float y, float z, float target_yaw, float err
 
 // ==================== 穿环（三步：进环区 → 对准 → 穿越）====================
 
-// ---------- 第一步：进环区 + 取环心 + 对准 ----------
-bool mission_align_ring(float error_max)
+bool mission_ring_move_to(float x, float y, float z, float error_max)
+{
+	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
+	setpoint_raw.coordinate_frame = 1;
+	setpoint_raw.position.x = x + init_position_x_take_off;
+	setpoint_raw.position.y = y + init_position_y_take_off;
+	setpoint_raw.position.z = z + init_position_z_take_off;
+	setpoint_raw.yaw = 0.0f;
+
+	return fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max &&
+		   fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max &&
+		   fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max;
+}
+
+// ---------- ① 取环心（等 + 校验 + 降级）----------
+bool mission_ring_prepare(float error_max)
 {
 	static ros::Time wait_start(0);
-	static bool in_entry = false;
 
-	// ① 先飞到环区中线
-	if (!in_entry)
+	if (ring_ready)
+		return true;
+
+	float gx = 0, gy = 0, gz = 0;
+	if (data_fresh(gate_time, 1.0) && get_ring_center(gx, gy, gz))
 	{
-		if (mission_pos_cruise(RING_ENTRY_X - init_position_x_take_off,
-							   RING_ENTRY_Y - init_position_y_take_off,
-							   RING_ALT, 0, error_max))
-		{
-			in_entry = true;
-			ROS_INFO("已进入环区中线 (%.1f, %.1f)", RING_ENTRY_X, RING_ENTRY_Y);
-		}
-		else
-		{
-			ROS_INFO_THROTTLE(1.0, "飞向环区 (%.1f, %.1f)", RING_ENTRY_X, RING_ENTRY_Y);
-			return false;
-		}
-	}
+		float lx = gx + WORLD_TO_LOCAL_X;
+		float ly = gy + WORLD_TO_LOCAL_Y;
 
-	// ② 取环心 + 合法性检查
-	if (!ring_ready)
-	{
-		float gx = 0, gy = 0, gz = 0;
-		if (data_fresh(gate_time, 1.0) && get_ring_center(gx, gy, gz))
+		if (lx > RING_X_MIN && lx < RING_X_MAX &&
+			ly > RING_Y_MIN && ly < RING_Y_MAX)
 		{
-			float lx = gx + WORLD_TO_LOCAL_X;
-			float ly = gy + WORLD_TO_LOCAL_Y;
-
-			if (lx > RING_X_MIN && lx < RING_X_MAX &&
-				ly > RING_Y_MIN && ly < RING_Y_MAX)
-			{
-				ring_cx = lx;
-				ring_cy = ly;
-				ring_cz = gz;
-				ring_ready = true;
-				ROS_INFO("环心 world(%.2f,%.2f) -> odom(%.2f,%.2f) [合法]",
-						 gx, gy, lx, ly);
-			}
-			else
-			{
-				ROS_WARN_THROTTLE(1.0,
-					"环心 odom(%.2f,%.2f) 不在环区，判为误检，继续等", lx, ly);
-			}
-		}
-
-		if (!ring_ready)
-		{
-			if (wait_start.isZero()) wait_start = ros::Time::now();
-			if ((ros::Time::now() - wait_start).toSec() < 10.0)
-			{
-				ROS_WARN_THROTTLE(1.0, "等待合法环心...");
-				mission_pos_cruise(RING_ENTRY_X - init_position_x_take_off,
-								   RING_ENTRY_Y - init_position_y_take_off,
-								   RING_ALT, 0, error_max);
-				return false;
-			}
-			ring_cx = RING_ENTRY_X;
-			ring_cy = RING_ENTRY_Y;
-			ring_cz = RING_ALT;
+			ring_cx = lx;
+			ring_cy = ly;
+			ring_z  = (gz > 0.6f && gz < 1.8f) ? gz : RING_ALT;
 			ring_ready = true;
-			ROS_WARN("等环心超时，用环区中线降级");
+			ROS_INFO("环心 world(%.2f,%.2f) -> odom(%.2f,%.2f) 高度%.2f [合法]",
+					 gx, gy, lx, ly, ring_z);
+			return true;
 		}
+		ROS_WARN_THROTTLE(1.0, "环心 odom(%.2f,%.2f) 不在环区，判为误检", lx, ly);
 	}
 
-	// ③ 对准（容差 0.25，避免卡死）
-	if (mission_pos_cruise(ring_cx - init_position_x_take_off,
-						   ring_cy - init_position_y_take_off,
-						   RING_ALT, 0, 0.25f))
+	// 没拿到：先飞到环区入口悬停等待
+	if (wait_start.isZero())
+		wait_start = ros::Time::now();
+
+	mission_ring_move_to(RING_ENTRY_X, RING_ENTRY_Y, RING_ALT, error_max);
+
+	if ((ros::Time::now() - wait_start).toSec() < RING_WAIT_TIME)
 	{
-		ROS_INFO("已对准环心 (%.2f, %.2f)，准备穿越", ring_cx, ring_cy);
+		ROS_WARN_THROTTLE(1.0, "等待合法环心...");
+		return false;
+	}
+
+	ring_cx = RING_ENTRY_X;
+	ring_cy = RING_ENTRY_Y;
+	ring_z  = RING_ALT;
+	ring_ready = true;
+	ROS_WARN("等环心超时，用环区中线 (%.1f, %.1f) 降级", RING_ENTRY_X, RING_ENTRY_Y);
+	return true;
+}
+
+// ---------- ② 飞到环前点 ----------
+bool mission_ring_approach(float error_max)
+{
+	static ros::Time t0(0);
+	if (t0.isZero()) t0 = ros::Time::now();
+
+	float px = ring_cx - RING_PRE_DIST;
+	float py = ring_cy;
+
+	if (mission_ring_move_to(px, py, ring_z, error_max))
+	{
+		ROS_INFO("=== 已到环前点 (%.2f, %.2f) ===", px, py);
 		return true;
 	}
-	ROS_INFO_THROTTLE(1.0, "对准中 → (%.2f, %.2f)，当前 (%.2f, %.2f)",
-					  ring_cx, ring_cy,
+
+	ROS_INFO_THROTTLE(1.0, "飞向环前点 (%.2f, %.2f)，当前 (%.2f, %.2f)",
+					  px, py,
 					  local_pos.pose.pose.position.x,
 					  local_pos.pose.pose.position.y);
+
+	if ((ros::Time::now() - t0).toSec() > RING_STAGE_TIME)
+	{
+		ROS_WARN("环前点超时，强制继续");
+		return true;
+	}
 	return false;
 }
 
-// ---------- 第二步：穿越 ----------
-bool mission_cross_ring(float error_max)
+// ---------- ③ 飞到环后点（穿过）----------
+bool mission_ring_through(float error_max)
 {
-	static ros::Time cross_start(0);
-	static int retry = 0;
+	static ros::Time t0(0);
+	if (t0.isZero()) t0 = ros::Time::now();
 
-	if (ring_crossed) return true;
-	if (cross_start.isZero()) cross_start = ros::Time::now();
+	float qx = ring_cx + RING_POST_DIST;
+	float qy = ring_cy;
 
-	float tx = ring_cx + RING_CROSS_DIST - init_position_x_take_off;
-	float ty = ring_cy - init_position_y_take_off;
+	bool arrived = mission_ring_move_to(qx, qy, ring_z, error_max);
 
-	if (mission_pos_cruise(tx, ty, RING_ALT, 0, error_max))
+	// 只要 x 越过环心平面，就算穿过去了（不必等到点）
+	float rel_x = local_pos.pose.pose.position.x - init_position_x_take_off;
+	if (arrived || rel_x > ring_cx + 0.10f)
 	{
-		ROS_INFO("=== 穿环完成 x=%.2f ===", local_pos.pose.pose.position.x);
-		ring_crossed = true;
+		ROS_INFO("=== 穿环完成 x=%.2f（环心 x=%.2f）===", rel_x, ring_cx);
 		return true;
 	}
 
-	double el = (ros::Time::now() - cross_start).toSec();
+	ROS_INFO_THROTTLE(1.0, "穿越中 x=%.2f / 环心 %.2f / 目标 %.2f",
+					  rel_x, ring_cx, qx);
 
-	if (el > 8.0 && retry == 0)
+	if ((ros::Time::now() - t0).toSec() > RING_STAGE_TIME)
 	{
-		ROS_WARN("穿环超时，退回重试");
-		mission_pos_cruise(ring_cx - 0.6f - init_position_x_take_off,
-						   ring_cy - init_position_y_take_off,
-						   RING_ALT, 0, error_max);
-		retry++;
-		cross_start = ros::Time::now();
-		return false;
-	}
-	if (el > 8.0 && retry >= 1)
-	{
-		ROS_WARN("穿环失败，强制继续");
-		ring_crossed = true;
+		ROS_WARN("穿环超时（x=%.2f），强制继续", rel_x);
 		return true;
 	}
-
-	ROS_INFO_THROTTLE(1.0, "穿越中 x=%.2f / 目标 %.2f",
-					  local_pos.pose.pose.position.x, ring_cx + RING_CROSS_DIST);
 	return false;
 }
 // ==================== 二维码解码 =====================
