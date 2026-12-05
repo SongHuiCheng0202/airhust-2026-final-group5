@@ -1,156 +1,192 @@
-# AirHust 2026 梯队任务 · 第五关（综合任务）
+# AirHust 2026 梯队任务 · 第五关（综合任务）说明文档
 
-> 队伍 group5 · 四人协作
-> 场地 17 m × 8 m：起飞区 → 避障区 → 穿门/穿环区 → 视觉识别区
-> 柱子、门与门型、方环、二维码内容、三张图片顺序**每次启动随机生成**
+> 队伍：group5 · 四人协作
+> 场地：17 m × 8 m（起飞区 → 避障区 → 穿门/穿环区 → 视觉识别区）
+> 每次启动随机生成：柱子位置、门的位置与门型、方环位置、二维码内容、三张图片摆放顺序
 
 ---
 
-## 一、项目简介
+## 一、任务与难点
 
-第五关要求把一个完整任务串起来：**起飞 → 避障穿越 → 穿门或穿环 → 视觉识别 → 降落到正确目标**。
+第五关要求串起完整链路：**起飞 → 穿越避障区 → 穿门或穿环 → 二维码解码 → 识别并降落到正确图片**。
 
-难点不在单个算法，而在三点：
+我们认为真正的难点不是单个算法，而是三点：
 
-1. **场地随机** —— 写死坐标必然失效，所有决策必须基于实时感知；
-2. **多模块并行** —— 避障、点云、视觉同时工作，必须有统一的控制出口；
-3. **联调** —— 三套代码用不同语言（C++ / Python）写，靠 ROS 话题解耦。
+1. **场地随机**——写死坐标必然失效，所有决策必须基于实时感知；
+2. **多模块并行**——避障、点云、视觉同时工作，必须有统一的控制出口；
+3. **跨语言联调**——C++（避障/点云）与 Python（视觉）混合，只能靠 ROS 话题解耦。
 
-我们的设计原则是：**能力分散、控制集中**。
-每个方向各自输出"信息或建议"，只有主控节点拥有 `setpoint` 发布权。
+// 其实实际任务中最难的是穿环模块，因为其他部分或多或少都可以沿用第三四关的代码，而穿环部分需要我们自己摸索，所以一直在碰壁（悲伤）
+
+设计原则：**能力分散、控制集中**。各方向只输出"信息或建议"，**只有主控节点拥有 setpoint 发布权**。
 
 ---
 
 ## 二、团队分工
 
-| 成员 | 方向 | 主要负责 | 代码位置 |
+| 成员 | 方向 | 主要产出 | 代码位置 |
 |---|---|---|---|
-| 徐婧 | 视觉 | 二维码解码、目标图片分类、视觉伺服降落、主控状态机 | `src/airhust_complete_mission/mission/` |
-| 刘静茹 | 避障 | 人工势场法（APF）建模与参数整定、局部避让指令 | `src/avoid_pkg/` |
-| 张雨轩 | 避障 | 障碍感知与安全距离判断、避障流程集成与调试 | `src/avoid_pkg/` |
-| 胡勋泽 | 点云 | 点云预处理、门/方环检测、几何目标输出 | `src/pcl_gate_pkg/` |
+| 徐婧 | 视觉 + 主控 | 二维码解码、三图分类（YOLO）、视觉伺服、9 阶段状态机 | `src/vision_pkg/`、`src/mission_pkg/` |
+| 张雨轩 | 避障（APF） | 人工势场法建模、目标距离衰减、切向力、输出 `/avoid/offset` | `branch: feature/avoid_pkg` |
+| 刘静茹 | 避障（VFH） | 极坐标直方图法、扇区膨胀与 valley 选择、参数整定与联调 | `src/avoid_pkg_vfh/` |
+| 胡勋泽 | 点云 | 点云预处理流水线、方环检测、几何目标输出 | `src/pointcloud_hu/` |
 
-四个方向在总分中权重相当：
+> 说明：本队避障方向有**两套独立实现**（APF 与 VFH），用于对比不同算法的鲁棒性；
+> 主控可按参数切换使用哪一路输出。
 
-- 避障 50 分 + 穿门/穿环 60 分 = **110 分**（依赖避障与点云两个方向）
-- 视觉 50 分（二维码 10 + 降落 40）
-- 起飞 30 分虽由主控执行，但依赖三个模块的数据就绪判断
-
-**没有任一个方向，任务都无法完整跑通。**
+// 我们队伍有两名强大有力的避障队友，故各显神通运用了不同的避障算法，实际效果平分秋色^^
 
 ---
 
-## 三、各方向任务与进度
+## 三、各方向实现
 
-> 图例：✅ 已完成　🟡 进行中　⬜ 未开始
+### 3.1 视觉（徐婧）——`src/vision_pkg/`
 
-### 3.1 视觉（徐婧）
+**职责**：只做识别，不做控制。订阅 `/usb_cam/image_raw`、`/mission/phase`，发布 `/vision/qr`、`/vision/pad`。
 
-| 项 | 状态 |
+| 环节 | 做法 |
 |---|---|
-| 从 ROS 图像话题取流（`CvBridge`，`bgr8`） | ✅ |
-| 二维码解码（多码→单码回退 + 多帧投票） | ✅ |
-| 三张目标图片分类（3 类 YOLO） | 🟡 模型已训好，类别间仍有混淆 |
-| 视觉伺服降落（像素偏差闭环 → `AUTO.LAND`） | 🟡 代码就绪，待联调 |
-| 主控状态机（起飞→通道→识别→降落） | ✅ |
+| 取流 | `CvBridge.imgmsg_to_cv2(msg, "bgr8")`，`queue_size=1` 保证永远处理最新帧 |
+| 二维码 | `cv2.QRCodeDetector`，先 `detectAndDecodeMulti` 再回退单码；停留 3 秒采样约 6 次，**投票取多数** |
+| 三图分类 | **3 类 YOLO（yolo11n）**，类别 `doubao / qianwen / pangu`，输出类别 + bbox |
+| 判据 | 只接受**距画面中心 < 140 px** 的检测框（排除邻近目标误检）；各类取中位数得分；最高者需领先次高 ≥ 8 分，否则**拒识** |
+| 频率 | 2 Hz（识别耗时不进控制回路） |
 
-**方法要点**
+// 其实在一开始，我发挥了（并不）强大的想象力，使用了ORB和AKAZE的特征匹配方法来识别图像。因为我想着是静态的二维图像，而且只是匹配不是识别，似乎不需要用到
+深度学习这么高级的算法。但是实操调参后发现千文和盘古的图标识别非常不理想，因为太简单了所以特征点特别少，只有十几个。然后我又问了聪明的ai，他让我改用
+模板匹配cv2.matchTemplate()，尝试后发现也不太行，三个图像一个都识别不出来。最后还是灰溜溜回到了YOLO。。。。TT
 
-- 二维码：`--psm` 无关，用 `cv2.QRCodeDetector`，停留 3 秒采 6 次投票；
-- 图片分类：**合成即标注** —— 用 `models/pad_*/materials/textures/*.png` 贴到随机灰底，
-  粘贴位置即 bbox，再用 albumentations 做旋转/透视/亮度/噪声增强（bbox 联动），
-  `yolo11n` 40 轮微调；
-- 判据：只接受距画面中心 < 140 px 的框（排除邻近目标误检），各类取中位数得分，
-  最高者需领先次高 ≥ 8 分，否则拒识。
+// 聪明的ai还教我使用了视觉伺服，在降落的时候通过视觉识别当前位置和目标之间的距离。但实际上还是存在可观误差，可能是我参数没设好吧。
 
-  ### 视觉模型
+**训练数据：合成即标注**
 
-- 结构：YOLO11n，3 类（doubao / qianwen / pangu）
-- 训练数据：600 张合成图，由 `scripts/make_pad_dataset.py` 生成（贴图即标注）
-- 训练命令：`yolo detect train model=yolo11n.pt data=~/pad_dataset/data.yaml epochs=40 imgsz=416`
-- **权重下载**：[Releases · v1.0-model](https://github.com/SongHuiCheng0202/airhust-2026-final-group5/releases/tag/v1.0-model)
-- 放到本地后：`roslaunch vision_pkg vision.launch weights:=/abs/path/best.pt`
+- 用仿真模型自带的贴图 `models/pad_*/materials/textures/*.png` 作为模板；
+- 贴到随机灰底上，**粘贴位置即 bbox**，无需手工标注；
+- 用 `albumentations`（旋转 / 透视 / 亮度 / 噪声 / 模糊）做增强，**bbox 联动**；
+- 600 张合成图，`yolo11n` 微调 40 轮、`imgsz=416`。
 
-### 3.2 避障 · 势场法（刘静茹、张雨轩）
+**已知不足**：三个 logo 外形相近，个别类别仍会混淆；因此引入"中心先验 + 多帧中位数 + 一致性推断"三重兜底。
 
-| 项 | 状态 |
+---
+
+### 3.2 主控（徐婧）——`src/mission_pkg/`
+
+**职责**：唯一 setpoint 发布者（20 Hz），状态机 + 目标仲裁 + 降级。
+
+**9 阶段状态机**
+
+| 阶段 | phase | 完成条件 |
+|---|---|---|
+| 1 起飞 | `TAKEOFF` | 到 1.2 m 并稳定 |
+| 2 避障穿越 | `AVOID` | 8 个航点依次到达 |
+| 3 取环心 | `RING` | 收到合法环心（含 10 s 超时降级） |
+| 4 到环前点 | `RING` | 到达 `环心 x − 1.3 m` |
+| 5 穿到环后点 | `RING` | 到达 `环心 x + 1.2 m`，或 `x` 越过环心平面 |
+| 6 二维码 | `QR` | 解出合法字符串 |
+| 7 扫描三块板 | `VISION` | 三个位置各采 8 票并结算 |
+| 8 飞目标板 | `VISION` | 到达所选图片坐标 |
+| 9 降落 | `LAND` | `AUTO.LAND` 后高度 < 0.15 m |
+
+// 现在有时仍然存在穿环失败的情况，可能后续还会改动
+
+**关键技术点**
+
+1. **唯一控制出口**：`type_mask = 3064`（位置 + yaw），`stamp` 用 `ros::Time::now()`，20 Hz 满足 PX4 500 ms 心跳；
+2. **phase 驱动**：向 `/mission/phase` 发布 `TAKEOFF / AVOID / RING / QR / VISION / LAND`，各前端只在对应阶段工作，避免互相干扰；
+3. **穿环三点法**：不追求"飞到环心"（易撞框），而是**环前点 → 环后点**直线穿过，判据为"x 越过环心平面"；
+4. **一致性推断**：三块板互斥，识别出两类即可推出第三类位置；
+5. **超时降级**：每个输入（避障偏移 0.5 s、环心 1 s、视觉 2 s）都有超时与降级策略，任一队友节点掉线不会卡死整机。
+
+---
+
+### 3.3 避障 A：人工势场法（APF）（张雨轩）——`feature/avoid_pkg`
+
+| 项 | 内容 |
 |---|---|
-| APF 引力/斥力模型（分段斥力） | 🟡 |
-| 与 `/cloud_registered` 点云接通、最近障碍搜索 | 🟡 |
-| 参数整定（`k_a`、`R_out`、`R_in`、`p_R`、`p_r`、`v_max`） | ⬜ |
-| 输出 `/avoid/offset` 供主控叠加 | ⬜ |
+| 输入 | `/cloud_registered`（点云）、`/mavros/local_position/odom`、`/mission/phase` |
+| 输出 | `/avoid/offset`（`geometry_msgs/Vector3`，单位 m，仅 xy） |
+| 算法 | 引力 `F_att = k_att·(目标−当前)`；斥力分段；切向力破除局部极小；合力限幅后低通滤波 |
+| 参数 | `k_att=1.0`、`k_rep=10`、`k_tan=3`、`max_force=2.0`、`filter_alpha=0.3` |
+| 改进点 | 斥力乘"目标距离衰减因子"，解决**目标点附近斥力过大导致到不了**的经典问题 |
 
-**方法要点**
+---
 
-- 引力 `F_att = k_a · (目标 − 当前)`，与位置误差成正比；
-- 斥力分三段：`ρ > R_out` 不作用；`R_in < ρ ≤ R_out` 温和推离；`ρ ≤ R_in` 强斥力；
-- 只取**最近障碍**，避免多目标矢量互相抵消；
-- 合成合力后转成速度上限内的期望速度（`type_mask` 使用速度字段）。
+### 3.4 避障 B：极坐标直方图法（VFH）（刘静茹）——`src/avoid_pkg_vfh`
 
-### 3.3 避障 · 感知与集成
-
-| 项 | 状态 |
+| 项 | 内容 |
 |---|---|
-| 障碍感知与安全距离判定 | 🟡 |
-| 避障阶段的状态切换条件（进入/退出避障区） | ⬜ |
-| 碰撞检测与应急降级（卡住时回退） | ⬜ |
-| 避障模块联调与参数回归测试 | ⬜ |
+| 输入 | `/pipeline_denoised`（点云）、`/mavros/local_position/odom`、`/mission/phase` |
+| 输出 | `/avoid/offset`（`geometry_msgs/Vector3`，10 Hz） |
+| 算法 | 点云压成 **360 个角度 bin**（每 bin 存最近距离）→ 二值化 → 左右膨胀 → 找 valley（连续空闲扇区）→ 每个 valley 取左/中/右候选 → 代价函数（偏离机头 + 偏离上次方向 + 距离项）→ 选中方向转为侧向偏移 |
+| 参数 | `R_outside=1.6`、`max_offset=0.9`、`vfh_d_safe=0.8`、`vfh_delta=10` |
+| 相对 APF 的优势 | 有"上次方向"记忆项，**减少左右振荡**；只看角度直方图，对单根柱子的绕行更稳定 |
 
-**方法要点**
+---
 
-- 以 `x` 坐标推进作为"是否穿越避障区"的判据；
-- 与势场法模块共用一个包，通过内部函数调用或话题协作；
-- 负责记录每次 test 的碰撞次数，用于回归对比。
+### 3.5 点云（胡勋泽）——`src/pointcloud_hu`
 
-### 3.4 点云（胡勋泽）
+**职责**：点云预处理 + 方环检测，输出几何目标给主控。
 
-| 项 | 状态 |
-|---|---|
-| 点云话题接入与格式转换（`PointCloud2` → PCL） | 🟡 |
-| 竖直平面提取（门框/方环） | 🟡 |
-| 门型判别（左/中/右通道）与环心估计 | ⬜ |
-| 输出 `/gate/center`、`/gate/width` | ⬜ |
+**处理流水线**（订阅 `/cloud_registered`）
 
-**方法要点**
+原始点云 → VoxelGrid 降采样 → StatisticalOutlierRemoval 去噪 → ROI 裁剪（z 带通 + 距离门限） → EuclideanClusterExtraction 欧氏聚类 → 方环 ROI 内取点求质心 → 发布环心
 
-- 门与方环都是**竖直结构**，下视相机无法观测，必须用点云；
-- 思路：体素降采样 → 平面分割（RANSAC）→ 竖直平面聚类 → 求"空洞"中心与宽度；
-- 输出目标点供主控在穿门/穿环阶段直接使用。
+
+**输出**
+
+| 话题 | 类型 | 说明 |
+|---|---|---|
+| `/pipeline_accumulated` `/pipeline_cropped` `/pipeline_filtered` `/pipeline_denoised` | `PointCloud2` | 五级调试可视化（RViz 可直接看中间结果） |
+| `/pipeline_result` | `PointCloud2` | 按簇着色的结果 |
+| **`/point_topic`** | **`pointcloud_hu/cloudpoint_msg_set`**（自定义） | 关键几何点数组 |
+
+**自定义消息设计**
+
+
+**环心估计的取舍**：点云只能看到方环的**前半面**，直接求质心会使 z 偏低，因此 **z 固定取 1.2 m（已知几何）**，只计算 (x, y)。这是"用已知先验弥补观测不足"的工程折中。
 
 ---
 
 ## 四、系统架构
-      ┌──────────────────────────┐
-      │  主控 mission（徐婧）      │──► /mavros/setpoint_raw/local
-      └────┬──────────┬──────────┘        （唯一控制出口，20 Hz）
- /vision/*  │   /gate/* │  /avoid/*
-    ┌──────┴───┐ ┌─────┴──────┐ ┌────────┴───────┐
-    │ 视觉节点  │ │ 点云节点    │ │ 避障节点        │
-    │ (Python) │ │ (C++/PCL)  │ │ (C++/APF)      │
-    └──────────┘ └────────────┘ └────────────────┘
 
-    
-**为什么控制集中**：多个节点同时发 `setpoint` 会让飞机抽风；
-能力节点只发"建议"，主控做仲裁与降级。
+             ┌─────────────────────────────┐
+             │   主控 mission（徐婧）        │──► /mavros/setpoint_raw/local
+             │   唯一 setpoint 发布者 20Hz   │      （唯一控制出口）
+             └───┬──────────┬──────────┬───┘
+    /vision/*    │  /point_topic│  /avoid/offset
+          ┌──────┴───┐  ┌───────┴──────┐  ┌┴─────────────┐
+          │ 视觉节点  │  │ 点云节点      │  │ 避障节点      │
+          │ (Python) │  │ (C++/PCL)    │  │ (C++/APF·VFH)│
+          └──────────┘  └──────────────┘  └──────────────┘
 
-### 接口约定
+
+
+### 话题接口
 
 | 话题 | 类型 | 发布者 | 订阅者 | 频率 |
 |---|---|---|---|---|
 | `/mavros/setpoint_raw/local` | `PositionTarget` | 主控 | PX4 | 20 Hz |
-| `/mavros/state` | `mavros_msgs/State` | MAVROS | 全体 | 1 Hz |
-| `/mavros/local_position/odom` | `nav_msgs/Odometry` | MAVROS | 全体 | 50 Hz |
-| `/usb_cam/image_raw` | `sensor_msgs/Image` | 相机 | 视觉 | 30 Hz |
-| `/cloud_registered` | `sensor_msgs/PointCloud2` | 建图节点 | 点云/避障 | 10 Hz |
-| `/vision/qr` | `std_msgs/String` | 视觉 | 主控 | 2 Hz |
-| `/gate/center` | `geometry_msgs/PoseStamped` | 点云 | 主控 | 10 Hz |
-| `/avoid/offset` | `geometry_msgs/Vector3` | 避障 | 主控 | 10 Hz |
+| `/mavros/local_position/odom` | `Odometry` | MAVROS | 全体 | 50 Hz |
+| `/usb_cam/image_raw` | `Image` | 相机 | 视觉 | 30 Hz |
+| `/cloud_registered` | `PointCloud2` | 建图节点 | 点云/避障 | 10 Hz |
+| `/mission/phase` | `String` | 主控 | 全体 | 变化时 + 1 Hz |
+| `/vision/qr` `/vision/pad` | `String` | 视觉 | 主控 | 2 Hz |
+| `/point_topic` | `cloudpoint_msg_set` | 点云 | 主控 | 10 Hz |
+| `/avoid/offset` | `Vector3` | 避障 | 主控 | 10 Hz |
 
 **三条铁律**
 
-1. 只有主控发 `setpoint`；
-2. 坐标统一用 `odom`（相对出生点），`frame_id="map"`；
-3. 所有消息填 `stamp`，主控按 1 秒超时降级。
+1. 只有主控发 setpoint；
+2. 坐标统一用 `odom`（相对起飞点），`frame_id="map"`；
+3. 所有消息填 `stamp`，主控按超时降级。
+
+### 坐标系约定
+
+//因为一开始大家没有约定好所以用了不一样的坐标系，所以有一个转换的步骤
+点云与环心输出为 **Gazebo 世界系**，主控需要换算：
+odom_x = world_x + 9.5 odom_y = world_y + 4.0
+
+（出生点在世界 `(-9.5, -4)`。该偏移量需实测确认：若某次点云改为本地系，则改为 0。）
 
 ---
 
@@ -158,13 +194,44 @@
 
 ### 编译
 
-```bash
 git clone https://github.com/SongHuiCheng0202/airhust-2026-final-group5.git
 cd airhust-2026-final-group5
 
 source /opt/ros/noetic/setup.zsh
 catkin_make
 
-# 每次新终端
-source devel/setup.zsh
-export ROS_PACKAGE_PATH=$ROS_PACKAGE_PATH:$HOME/PX4-Autopilot:$HOME/PX4-Autopilot/Tools/sitl_gazebo
+### 终端 1：仿真（PX4 + Gazebo + MAVROS + 随机布置）
+roslaunch airhust_complete_mission mission.launch
+
+### 终端 2：全部节点（点云 + 避障 + 视觉 + 主控）
+roslaunch mission_pkg team.launch
+
+## 六、调试方法
+
+### 降速，便于观察
+rosrun mavros mavparam set MPC_XY_VEL_MAX 1.0
+
+### 固定随机布局（复现同一套场地）
+roslaunch airhust_complete_mission mission.launch seed:=42
+
+### 查看避障输出
+rostopic echo /avoid/offset
+
+### 查看环心
+rostopic echo /point_topic
+
+## 七、提交物
+
+airhust-2026-final-group5/
+├── README.md                本说明
+├── src/
+│   ├── airhust_complete_mission/   官方环境包（world / models / launch）
+│   ├── mission_pkg/                主控（C++，唯一 setpoint 发布者）
+│   ├── vision_pkg/                 视觉前端（Python）
+│   ├── avoid_pkg_vfh/              避障 VFH（C++）
+│   └── pointcloud_hu/              点云与环检测（C++/PCL）
+└── 第五关任务书.pdf
+
+（为什么排版这么乱）（怒）
+
+模型权重：Releases · v1.0-model （训练脚本 vision_pkg/scripts/make_pad_dataset.py，可自行复现）
