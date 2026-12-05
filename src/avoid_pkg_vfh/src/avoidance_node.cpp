@@ -17,6 +17,7 @@
 
 #include "avoidance.h"
 
+//输入点云和输出位移使用 takeoff/ENU；raw odom 反馈先通过 to_takeoff 转换。
 // ---------------- 全局 ----------------
 float bin_range[BIN_NUM];
 
@@ -50,6 +51,20 @@ std::string phase = "TAKEOFF";
 nav_msgs::Odometry local_pos;
 ros::Time last_cloud_time;
 
+//这里我们加上一个odom -> takeoff的转换，现在我们点云发的是takeoff坐标。
+float init_position_x_take_off = 0.0f;
+float init_position_y_take_off = 0.0f;
+float init_position_z_take_off = 0.0f;
+bool flag_init_position = false;
+
+//odom -> takeoff，L = O - O0。
+void to_takeoff(float *x, float *y, float *z)
+{
+    *x -= init_position_x_take_off;
+    *y -= init_position_y_take_off;
+    *z -= init_position_z_take_off;
+}
+
 // ---------------- 回调 ----------------
 void phase_cb(const std_msgs::String::ConstPtr& msg)
 {
@@ -63,6 +78,15 @@ void phase_cb(const std_msgs::String::ConstPtr& msg)
 void local_pos_cb(const nav_msgs::Odometry::ConstPtr& msg)
 {
     local_pos = *msg;
+
+    // 【新增】第一帧原始 odom 锁存为 O0。
+    if (!flag_init_position)
+    {
+        init_position_x_take_off = msg->pose.pose.position.x;
+        init_position_y_take_off = msg->pose.pose.position.y;
+        init_position_z_take_off = msg->pose.pose.position.z;
+        flag_init_position = true;
+    }
 
     float qx = msg->pose.pose.orientation.x;
     float qy = msg->pose.pose.orientation.y;
@@ -109,6 +133,15 @@ void cloud_cb(const sensor_msgs::PointCloud2::ConstPtr& msg)
         return;
     }
 
+
+    // 【修改后】正常 odom 订阅负责锁存 O0；尚未锁存时不用该帧做避障。
+    if (!flag_init_position)
+    {
+        cal_min_distance();
+        ROS_WARN_THROTTLE(2.0, "[avoid] waiting for first odom to initialize O0");
+        return;
+    }
+
     float px = local_pos.pose.pose.position.x;
     float py = local_pos.pose.pose.position.y;
     float pz = local_pos.pose.pose.position.z;
@@ -119,6 +152,9 @@ void cloud_cb(const sensor_msgs::PointCloud2::ConstPtr& msg)
         last_cloud_time = ros::Time::now();
         return;
     }
+
+    // 当前位置由 raw odom 转为 takeoff，后续距离、高度和方位计算全部使用同一坐标系。
+    to_takeoff(&px, &py, &pz);
 
     for (const auto& p : cloud.points)
     {
@@ -376,7 +412,7 @@ int main(int argc, char** argv)
 
         ROS_INFO_THROTTLE(0.5,
             "[avoid] phase=%-6s d=%.2f ang=%.0f dir=%d flag=%d "
-            "off=(%.2f,%.2f) bins=%d pos=(%.2f,%.2f,%.2f) yaw=%.0f",
+            "off_takeoff_delta=(%.2f,%.2f) bins=%d pos_raw_odom=(%.2f,%.2f,%.2f) yaw=%.0f",
             phase.c_str(), distance_c, angle_c, vfh_last_dir,
             flag_collision_avoidance ? 1 : 0,
             ox, oy, valid_bin,

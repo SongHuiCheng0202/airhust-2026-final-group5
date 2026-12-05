@@ -19,35 +19,29 @@
 #include <pointcloud_hu/cloudpoint_msg_set.h>
 
 // ==================== 相关参数 ====================
-
+//我改了坐标系。我们现在有三套坐标系：gazebo,odom,takeoff。gazebo是世界系，takeoff是以起飞点为原点的坐标系。我们统一使用takeoff坐标系。因为起飞位置不一定在odom原点！
+//下面这些关于坐标的，全部都是起飞系，然后在函数里面完成到odom系的转化
 #define ALTITUDE         1.2f
 #define VISION_ALTITUDE  1.4f
 #define SCAN_NUM         3
 #define SCAN_SAMPLES     8
 
-// 点云/环心是 Gazebo 世界系；odom = world + (WORLD_TO_LOCAL_X, WORLD_TO_LOCAL_Y)
-#define WORLD_TO_LOCAL_X  9.5f
-#define WORLD_TO_LOCAL_Y  4.0f
+// ==================== 环区范围（takeoff 坐标）====================
 
-// ==================== 环区范围（odom 坐标）====================
-
-#define RING_ALT         1.2f
+#define RING_ALT         1.1f
 #define RING_PRE_DIST    1.3f      // 环前点：环心前 1.3m
 #define RING_POST_DIST   1.2f      // 环后点：环心后 1.2m
 #define RING_WAIT_TIME   10.0      // 等环心最长时间
 #define RING_STAGE_TIME  15.0      // 每段超时
 
-// 环区范围（odom）
+
+// 环区范围（takeoff）
 #define RING_ENTRY_X   7.8f
 #define RING_ENTRY_Y  -0.5f
 #define RING_X_MIN     7.0f
 #define RING_X_MAX    12.0f
 #define RING_Y_MIN    -1.40f
 #define RING_Y_MAX     0.40f
-
-// 点云 -> odom（世界系时 9.5/4.0；本地系时 0/0）
-#define WORLD_TO_LOCAL_X  9.5f
-#define WORLD_TO_LOCAL_Y  4.0f
 
 float ring_cx = 0, ring_cy = 0, ring_z = RING_ALT;
 bool  ring_ready = false;
@@ -78,7 +72,8 @@ void local_pos_cb(const nav_msgs::Odometry::ConstPtr &msg)
 	local_pos = *msg;
 	tf::quaternionMsgToTF(local_pos.pose.pose.orientation, quat);
 	tf::Matrix3x3(quat).getRPY(roll, pitch, yaw);
-	if (flag_init_position == false && (local_pos.pose.pose.position.z != 0))
+	//这里我直接在第一次调用的时候锁。因为我们发布launch的时候已经准备起飞了，飞机不会动了，因此是准的。如果我们在起飞一瞬间锁，由于rosrate，我们的init会不严谨！
+	if (!flag_init_position)
 	{
 		init_position_x_take_off = local_pos.pose.pose.position.x;
 		init_position_y_take_off = local_pos.pose.pose.position.y;
@@ -93,6 +88,16 @@ bool data_fresh(ros::Time t, double timeout)
 {
 	return !t.isZero() && (ros::Time::now() - t).toSec() < timeout;
 }
+
+
+//坐标系转换（takeoff -> odom）
+void to_odom(float &x, float &y, float &z)
+{
+	x += init_position_x_take_off;
+	y += init_position_y_take_off;
+	z += init_position_z_take_off;
+}
+
 
 // ==================== 队友数据（订阅）====================
 geometry_msgs::Vector3 avoid_offset;
@@ -160,22 +165,30 @@ void vision_pad_cb(const std_msgs::String::ConstPtr &msg)
 bool mission_pos_cruise_flag = false;
 bool mission_pos_cruise(float x, float y, float z, float target_yaw, float error_max)
 {
+
+	float odom_x = x, odom_y = y, odom_z = z;
+	float odom_x_now = local_pos.pose.pose.position.x;
+	float odom_y_now = local_pos.pose.pose.position.y;
+	float odom_z_now = local_pos.pose.pose.position.z;
+	//直接在函数里面修改了。其实本来也是实现了takeoff -> odom的转换，我只是把它全面化了
+	to_odom(odom_x, odom_y, odom_z);
+
 	// 控制位置和偏航角
 	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
 	setpoint_raw.coordinate_frame = 1;
-	setpoint_raw.position.x = x + init_position_x_take_off;
-	setpoint_raw.position.y = y + init_position_y_take_off;
-	setpoint_raw.position.z = z + init_position_z_take_off;
+	setpoint_raw.position.x = odom_x;
+	setpoint_raw.position.y = odom_y;
+	setpoint_raw.position.z = odom_z;
 	setpoint_raw.yaw = target_yaw;
 
-	ROS_INFO("now (%.2f,%.2f,%.2f,%.2f) to ( %.2f, %.2f, %.2f, %.2f)",
-			 local_pos.pose.pose.position.x, local_pos.pose.pose.position.y,
-			 local_pos.pose.pose.position.z, yaw * 180.0 / M_PI,
+	ROS_INFO("now takeoff(%.2f,%.2f,%.2f,%.2f) to takeoff(%.2f,%.2f,%.2f,%.2f)",
+			 odom_x_now - init_position_x_take_off, odom_y_now - init_position_y_take_off, odom_z_now - init_position_z_take_off, yaw * 180.0 / M_PI,
 			 x, y, z, target_yaw * 180.0 / M_PI);
 
-	if (fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max &&
-		fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max &&
-		fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max &&
+
+	if (fabs(odom_x_now - odom_x) < error_max &&
+		fabs(odom_y_now - odom_y) < error_max &&
+		fabs(odom_z_now - odom_z) < error_max &&
 		fabs(yaw - target_yaw) < 0.15)
 	{
 		return true;
@@ -193,7 +206,7 @@ bool hover(float time_duration)
 	{
 		hover_last_time = ros::Time::now();
 		hover_started = true;
-		// 相对起飞原点的坐标系
+		//直接锁odom就好了
 		hover_x = local_pos.pose.pose.position.x;
 		hover_y = local_pos.pose.pose.position.y;
 		hover_z = local_pos.pose.pose.position.z;
@@ -248,7 +261,9 @@ bool mission_auto_land()
 		land_requested = true;
 		land_start_time = ros::Time::now();
 	}
-	if (local_pos.pose.pose.position.z < 0.15 ||
+
+	// 【修改后】0.15 m 是起飞点相对高度，与原始 odom 比较前减去 O0_z。
+	if (local_pos.pose.pose.position.z - init_position_z_take_off < 0.15 ||
 		(ros::Time::now() - land_start_time).toSec() > 20.0)
 	{
 		ROS_INFO("降落完成");
@@ -276,16 +291,20 @@ bool mission_avoid_cruise(float x, float y, float z, float target_yaw, float err
 
 bool mission_ring_move_to(float x, float y, float z, float error_max)
 {
+
+	float odom_x = x, odom_y = y, odom_z = z;
+	to_odom(odom_x, odom_y, odom_z);
+
 	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
 	setpoint_raw.coordinate_frame = 1;
-	setpoint_raw.position.x = x + init_position_x_take_off;
-	setpoint_raw.position.y = y + init_position_y_take_off;
-	setpoint_raw.position.z = z + init_position_z_take_off;
+	setpoint_raw.position.x = odom_x;
+	setpoint_raw.position.y = odom_y;
+	setpoint_raw.position.z = odom_z;
 	setpoint_raw.yaw = 0.0f;
 
-	return fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max &&
-		   fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max &&
-		   fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max;
+	return fabs(local_pos.pose.pose.position.x - odom_x) < error_max &&
+		   fabs(local_pos.pose.pose.position.y - odom_y) < error_max &&
+		   fabs(local_pos.pose.pose.position.z - odom_z) < error_max;
 }
 
 // ---------- ① 取环心（等 + 校验 + 降级）----------
@@ -296,24 +315,26 @@ bool mission_ring_prepare(float error_max)
 	if (ring_ready)
 		return true;
 
-	float gx = 0, gy = 0, gz = 0;
-	if (data_fresh(gate_time, 1.0) && get_ring_center(gx, gy, gz))
-	{
-		float lx = gx + WORLD_TO_LOCAL_X;
-		float ly = gy + WORLD_TO_LOCAL_Y;
+	float x = 0, y = 0, z = 0;
 
-		if (lx > RING_X_MIN && lx < RING_X_MAX &&
-			ly > RING_Y_MIN && ly < RING_Y_MAX)
+	if (data_fresh(gate_time, 1.0) && get_ring_center(x, y, z))
+	{
+
+		// 我已经在点云里面做过坐标转换了：这里改了
+		if (x > RING_X_MIN && x < RING_X_MAX &&
+			y > RING_Y_MIN && y < RING_Y_MAX)
 		{
-			ring_cx = lx;
-			ring_cy = ly;
-			ring_z  = (gz > 0.6f && gz < 1.8f) ? gz : RING_ALT;
+			ring_cx = x;
+			ring_cy = y;
+			ring_z  = (z > 0.6f && z < 1.8f) ? z : RING_ALT;
 			ring_ready = true;
-			ROS_INFO("环心 world(%.2f,%.2f) -> odom(%.2f,%.2f) 高度%.2f [合法]",
-					 gx, gy, lx, ly, ring_z);
+
+			ROS_INFO("环心 takeoff(%.2f,%.2f) 高度%.2f [合法]",
+					 x, y, ring_z);
 			return true;
 		}
-		ROS_WARN_THROTTLE(1.0, "环心 odom(%.2f,%.2f) 不在环区，判为误检", lx, ly);
+
+		ROS_WARN_THROTTLE(1.0, "环心 takeoff(%.2f,%.2f) 不在环区，判为误检", x, y);
 	}
 
 	// 没拿到：先飞到环区入口悬停等待
@@ -351,10 +372,11 @@ bool mission_ring_approach(float error_max)
 		return true;
 	}
 
-	ROS_INFO_THROTTLE(1.0, "飞向环前点 (%.2f, %.2f)，当前 (%.2f, %.2f)",
-					  px, py,
-					  local_pos.pose.pose.position.x,
-					  local_pos.pose.pose.position.y);
+
+	float log_current_x = local_pos.pose.pose.position.x - init_position_x_take_off;
+	float log_current_y = local_pos.pose.pose.position.y - init_position_y_take_off;
+	ROS_INFO_THROTTLE(1.0, "飞向环前点 takeoff(%.2f, %.2f)，当前 takeoff(%.2f, %.2f)",
+					  px, py, log_current_x, log_current_y);
 
 	if ((ros::Time::now() - t0).toSec() > RING_STAGE_TIME)
 	{
@@ -434,17 +456,21 @@ void mission_scan_begin()
 // 扫一个点：到位后每 0.5 秒采一票，采满 SCAN_SAMPLES 后结算
 bool mission_scan_point(float x, float y, float z, float error_max)
 {
+
+	float odom_x = x, odom_y = y, odom_z = z;
+	to_odom(odom_x, odom_y, odom_z);
+
 	setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
 	setpoint_raw.coordinate_frame = 1;
-	setpoint_raw.position.x = x + init_position_x_take_off;
-	setpoint_raw.position.y = y + init_position_y_take_off;
-	setpoint_raw.position.z = z + init_position_z_take_off;
+	setpoint_raw.position.x = odom_x;
+	setpoint_raw.position.y = odom_y;
+	setpoint_raw.position.z = odom_z;
 	setpoint_raw.yaw = 0;
 
 	bool arrived =
-		fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max &&
-		fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max &&
-		fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max;
+		fabs(local_pos.pose.pose.position.x - odom_x) < error_max &&
+		fabs(local_pos.pose.pose.position.y - odom_y) < error_max &&
+		fabs(local_pos.pose.pose.position.z - odom_z) < error_max;
 
 	if (!arrived)
 	{

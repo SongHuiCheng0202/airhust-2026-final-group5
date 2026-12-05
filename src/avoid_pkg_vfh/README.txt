@@ -56,7 +56,12 @@ avoid_pkg (VFH)
 
 注意
 ----
-1. /pipeline_denoised 是 world 系时，world_offset_x/y 用 9.5/4.0；
-   如果是本地系，改成 0。
+【原始代码，已注释保留】（README 原始说明）
+# 1. /pipeline_denoised 是 world 系时，world_offset_x/y 用 9.5/4.0；
+#    如果是本地系，改成 0。
+
+【修改后】
+1. /pipeline_denoised 已由 pointcloud_hu 统一为 takeoff 坐标，
+   world_offset_x/y 保持 0；节点会将原始 odom 减去 O0 后再与点云比较。
 2. phase 不是 "AVOID" 时，输出 (0,0,0)。
 3. 本节点不发 setpoint。

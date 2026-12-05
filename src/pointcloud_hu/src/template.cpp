@@ -90,7 +90,11 @@ inline float lx(float world_x) { return world_x - start_world_x + local0_x; }
 inline float ly(float world_y) { return world_y - start_world_y + local0_y; }
 inline float lz(float world_z) { return world_z - start_world_z + local0_z; }
 
-// ==================== 点云给的环心 ====================
+// 【原始代码，已注释保留】
+// // ==================== 点云给的环心 ====================
+
+// 【修改后】点云给的环心（takeoff 坐标）。
+// cloudpoint 已在发布端完成 world -> takeoff，这里不再做第二次转换。
 // 回调只负责“存最新值”，主循环里做一致性判断
 bool  ring_new   = false;
 float ring_raw_x = 0.0f;
@@ -182,10 +186,17 @@ void ring_cb(const pointcloud_hu::cloudpoint_msg_set::ConstPtr &msg)
   ring_raw_y = p.point.y;
   ring_raw_z = p.point.z;
 
-  // z 只做合理性钳位，防止异常值
+  // 【原始代码，已注释保留】
+  // // z 只做合理性钳位，防止异常值
+  // if (!(ring_raw_z > 0.3f && ring_raw_z < 2.0f))
+  // {
+  //   ring_raw_z = ring_world_z;
+  // }
+
+  // 【修改后】输入和默认值均为 takeoff 高度。
   if (!(ring_raw_z > 0.3f && ring_raw_z < 2.0f))
   {
-    ring_raw_z = ring_world_z;
+    ring_raw_z = ring_world_z - start_world_z;
   }
 
   ring_new = true;
@@ -216,6 +227,8 @@ void cmd_stop()
   setpoint_raw.yaw_rate = 0;
 }
 
+// 【原始代码，已注释保留】
+/*
 // 位置保持：等价于 hover()，但目标点是固定坐标，
 // 不会像 hover() 那样每 0.1 s 重新抓一次当前位置（那样会跟着漂移走）。
 void hold_world(float wx, float wy, float wz)
@@ -231,7 +244,41 @@ void hold_world(float wx, float wy, float wz)
   setpoint_raw.yaw = target_yaw;
   setpoint_raw.yaw_rate = 0;
 }
+*/
 
+// 【修改后】公共函数直接接收 odom 坐标，world/takeoff 分别显式转换。
+void hold_local(float x, float y, float z)
+{
+  setpoint_raw.type_mask = 8 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
+  setpoint_raw.coordinate_frame = 1;
+  setpoint_raw.position.x = x;
+  setpoint_raw.position.y = y;
+  setpoint_raw.position.z = z;
+  setpoint_raw.velocity.x = 0;
+  setpoint_raw.velocity.y = 0;
+  setpoint_raw.velocity.z = 0;
+  setpoint_raw.yaw = target_yaw;
+  setpoint_raw.yaw_rate = 0;
+}
+
+void hold_world(float wx, float wy, float wz)
+{
+  hold_local(lx(wx), ly(wy), lz(wz));
+}
+
+void hold_takeoff(float x, float y, float z)
+{
+  // 【原始代码，已注释保留】
+  // hold_local(x + local0_x, y + local0_y, z + local0_z);
+
+  // 【修改后】接口显式接收 takeoff，实现内部通过 to_odom 转换目标副本。
+  float odom_x = x, odom_y = y, odom_z = z;
+  to_odom(odom_x, odom_y, odom_z);
+  hold_local(odom_x, odom_y, odom_z);
+}
+
+// 【原始代码，已注释保留】
+/*
 // 一段航点：内部仍然用你自己的三次曲线速度律，
 // 但“到没到”由我们自己判，卡住了会把现场打出来。
 bool cruise_world(float wx, float wy, float wz, float err_xy, float V, float A, int leg)
@@ -292,6 +339,80 @@ bool cruise_world(float wx, float wy, float wz, float err_xy, float V, float A, 
   }
   return false;
 }
+*/
+
+// 【修改后】底层实现接收 odom；任务层通过 cruise_takeoff 显式传 takeoff。
+bool cruise_local(float tx, float ty, float tz, float err_xy, float V, float A, int leg)
+{
+  static int       last_leg     = -1;
+  static ros::Time leg_t0;
+  static ros::Time diag_t0;
+  static bool      timeout_once = false;
+
+  if (leg != last_leg)
+  {
+    last_leg     = leg;
+    leg_t0       = ros::Time::now();
+    diag_t0      = leg_t0;
+    timeout_once = false;
+    ROS_INFO("[leg %d] start -> odom(%.2f, %.2f, %.2f) err<%.2f",
+             leg, tx, ty, tz, err_xy);
+  }
+
+  const float exy = exy_to(tx, ty);
+  const float ez  = ez_to(tz);
+
+  if (exy < err_xy && ez < z_err)
+  {
+    cmd_stop();
+    ROS_INFO("[leg %d] arrived  err_xy=%.3f err_z=%.3f", leg, exy, ez);
+    if (fabs(yaw - target_yaw) > yaw_warn)
+    {
+      ROS_WARN("[leg %d] 到点但航向偏 %.1f deg（库函数要求 <5.7 deg 才算到点，这就是它停在原地不动的直接原因）",
+               leg, (yaw - target_yaw) * 180.0 / M_PI);
+    }
+    // 主动复位库函数内部的距离扫描标志，
+    // 否则它会拿上一段的 d0 / set_V_max 来算下一段
+    d_init_flag = false;
+    return true;
+  }
+
+  mission_velicity_cruise(tx, ty, tz, target_yaw, err_xy, V, A);
+
+  // 每 1 s 打一次现场，卡住了能立刻看出差在哪
+  if ((ros::Time::now() - diag_t0).toSec() > 1.0)
+  {
+    diag_t0 = ros::Time::now();
+    ROS_WARN("[leg %d] going  now(%.2f,%.2f,%.2f) to (%.2f,%.2f,%.2f)  err_xy=%.3f err_z=%.3f yaw=%.1f deg",
+             leg,
+             local_pos.pose.pose.position.x, local_pos.pose.pose.position.y, local_pos.pose.pose.position.z,
+             tx, ty, tz, exy, ez, yaw * 180.0 / M_PI);
+  }
+
+  if (!timeout_once && (ros::Time::now() - leg_t0).toSec() > leg_timeout)
+  {
+    timeout_once = true;
+    ROS_ERROR("[leg %d] 超过 %.0f s 还没到，距目标 xy=%.3f z=%.3f", leg, leg_timeout, exy, ez);
+  }
+  return false;
+}
+
+bool cruise_world(float wx, float wy, float wz, float err_xy, float V, float A, int leg)
+{
+  return cruise_local(lx(wx), ly(wy), lz(wz), err_xy, V, A, leg);
+}
+
+bool cruise_takeoff(float x, float y, float z, float err_xy, float V, float A, int leg)
+{
+  // 【原始代码，已注释保留】
+  // return cruise_local(x + local0_x, y + local0_y, z + local0_z,
+  //                     err_xy, V, A, leg);
+
+  // 【修改后】接口显式接收 takeoff，实现内部通过 to_odom 转换目标副本。
+  float odom_x = x, odom_y = y, odom_z = z;
+  to_odom(odom_x, odom_y, odom_z);
+  return cruise_local(odom_x, odom_y, odom_z, err_xy, V, A, leg);
+}
 
 void load_params(ros::NodeHandle &nh)
 {
@@ -342,9 +463,14 @@ void load_params(ros::NodeHandle &nh)
   nh.param<int>("max_retry", max_retry, 3);
   nh.param<float>("after_hover_sec", after_hover_sec, 1.00f);
 
-  // 环心默认高度跟随参数
-  ring_raw_z = ring_world_z;
-  ring_lock_z = ring_world_z;
+  // 【原始代码，已注释保留】
+  // // 环心默认高度跟随参数
+  // ring_raw_z = ring_world_z;
+  // ring_lock_z = ring_world_z;
+
+  // 【修改后】点云环心使用 takeoff 高度；固定 world 航点仍保留 ring_world_z。
+  ring_raw_z = ring_world_z - start_world_z;
+  ring_lock_z = ring_world_z - start_world_z;
 
   // 窗口长度必须落在 [1, kRingWin]，防止 yaml 里填大了越界
   if (lock_need_hits > kRingWin) lock_need_hits = kRingWin;
@@ -425,7 +551,11 @@ int main(int argc, char **argv)
   // 等第一帧里程计再抓局部原点；否则坐标会整体偏掉
   {
     ros::Time wait_t = ros::Time::now();
-    while (ros::ok() && local_pos.header.stamp == ros::Time(0))
+    // 【原始代码，已注释保留】
+    // while (ros::ok() && local_pos.header.stamp == ros::Time(0))
+
+    // 【修改后】直接等待 O0 锁存标志，与 to_odom 使用的数据来源一致。
+    while (ros::ok() && !flag_init_position)
     {
       if (ros::Time::now() - wait_t > ros::Duration(10.0))
       {
@@ -437,10 +567,15 @@ int main(int argc, char **argv)
     }
   }
 
-  // 解锁前抓一次局部原点（此时无人机还停在出生点）
-  local0_x = local_pos.pose.pose.position.x;
-  local0_y = local_pos.pose.pose.position.y;
-  local0_z = local_pos.pose.pose.position.z;
+  // 【原始代码，已注释保留】
+  // local0_x = local_pos.pose.pose.position.x;
+  // local0_y = local_pos.pose.pose.position.y;
+  // local0_z = local_pos.pose.pose.position.z;
+
+  // 【修改后】统一复用 local_pos_cb 在第一帧锁存的 O0，避免两套原点不一致。
+  local0_x = init_position_x_take_off;
+  local0_y = init_position_y_take_off;
+  local0_z = init_position_z_take_off;
   print_waypoints();
 
   // 起飞前的航向自检：库函数的到点条件里带 fabs(yaw - target_yaw) < 0.1，
@@ -494,7 +629,11 @@ int main(int argc, char **argv)
     }
 
     // 当无人机到达起飞高度后，悬停 takeoff_hold_sec 秒后进入任务
-    if (fabs(local_pos.pose.pose.position.z - altitude) < 0.2)
+    // 【原始代码，已注释保留】
+    // if (fabs(local_pos.pose.pose.position.z - altitude) < 0.2)
+
+    // 【修改后】altitude 是起飞点相对高度，与原始 odom 比较时要加 O0_z。
+    if (fabs(local_pos.pose.pose.position.z - altitude - local0_z) < 0.2)
     {
       if (ros::Time::now() - last_request > ros::Duration(takeoff_hold_sec))
       {
@@ -597,7 +736,12 @@ int main(int argc, char **argv)
             ring_lock_z = ring_raw_z;
             ring_locked = true;
 
-            ROS_INFO("[7] ring locked world (%.2f, %.2f, %.2f)  %d 帧均值, 最大偏差 %.3f m",
+            // 【原始代码，已注释保留】
+            // ROS_INFO("[7] ring locked world (%.2f, %.2f, %.2f)  %d 帧均值, 最大偏差 %.3f m",
+            //          ring_lock_x, ring_lock_y, ring_lock_z, lock_need_hits, dev);
+
+            // 【修改后】这里锁存的是 takeoff 环心。
+            ROS_INFO("[7] ring locked takeoff (%.2f, %.2f, %.2f)  %d 帧均值, 最大偏差 %.3f m",
                      ring_lock_x, ring_lock_y, ring_lock_z, lock_need_hits, dev);
             mission_num = 8;
             last_request = ros::Time::now();
@@ -653,8 +797,13 @@ int main(int argc, char **argv)
 
       // ---- case 8：飞到环前对齐点 ----
       case 8:
-        if (cruise_world(ring_lock_x - ring_before, ring_lock_y, ring_lock_z,
-                         fine_err, V_fine, A_fine, 8))
+        // 【原始代码，已注释保留】
+        // if (cruise_world(ring_lock_x - ring_before, ring_lock_y, ring_lock_z,
+        //                  fine_err, V_fine, A_fine, 8))
+
+        // 【修改后】点云环心已经是 takeoff，不能再按 world 转换。
+        if (cruise_takeoff(ring_lock_x - ring_before, ring_lock_y, ring_lock_z,
+                           fine_err, V_fine, A_fine, 8))
         {
           ROS_INFO("[8] at ring front, ready to pass");
           mission_num = 9;
@@ -664,8 +813,13 @@ int main(int argc, char **argv)
 
       // ---- case 9：沿 +x 穿环 ----
       case 9:
-        if (cruise_world(ring_lock_x + ring_after, ring_lock_y, ring_lock_z,
-                         fine_err, V_fine, A_fine, 9))
+        // 【原始代码，已注释保留】
+        // if (cruise_world(ring_lock_x + ring_after, ring_lock_y, ring_lock_z,
+        //                  fine_err, V_fine, A_fine, 9))
+
+        // 【修改后】点云环心已经是 takeoff，不能再按 world 转换。
+        if (cruise_takeoff(ring_lock_x + ring_after, ring_lock_y, ring_lock_z,
+                           fine_err, V_fine, A_fine, 9))
         {
           ROS_INFO("[9] ring passed");
           wait_start = ros::Time::now();
@@ -676,7 +830,11 @@ int main(int argc, char **argv)
 
       // ---- case 10：穿环后原地稳一下，再降落 ----
       case 10:
-        hold_world(ring_lock_x + ring_after, ring_lock_y, ring_lock_z);
+        // 【原始代码，已注释保留】
+        // hold_world(ring_lock_x + ring_after, ring_lock_y, ring_lock_z);
+
+        // 【修改后】点云环心已经是 takeoff，不能再按 world 转换。
+        hold_takeoff(ring_lock_x + ring_after, ring_lock_y, ring_lock_z);
         if ((ros::Time::now() - wait_start).toSec() >= after_hover_sec)
         {
           ROS_INFO("[10] stable, landing");

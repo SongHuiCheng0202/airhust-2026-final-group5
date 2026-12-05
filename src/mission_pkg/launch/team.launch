@@ -1,5 +1,12 @@
 <launch>
+
+  <!-- ========== 模型 ========== -->
+  <include file="$(find airhust_complete_mission)/launch/mission.launch"/>
+
   <!-- ========== 点云流水线 ========== -->
+  <!-- 【新增】world -> takeoff 静态 TF；原文件没有此节点。 -->
+  <node pkg="tf" type="static_transform_publisher" name="tf_world_to_takeoff"
+        args="-9.5 -4.0 0.1 0 0 0 1 world takeoff 100"/>
   <node pkg="pointcloud_hu" type="cloudpoint" name="cloudpoint" output="screen"/>
 
   <!-- ========== 避障（VFH）========== -->
@@ -10,10 +17,14 @@
     <param name="weights" value="/home/airhust/runs/detect/train-4/weights/best.pt"/>
   </node>
 
-  <!-- ========== 主控（唯一 setpoint 发布者）========== -->
+  <!-- ========== 主控 原有 mission_node ========== -->
   <node pkg="mission_pkg" type="mission_node" name="mission" output="screen">
     <param name="if_debug" value="1"/>
     <param name="err_max"  value="0.25"/>
     <param name="auto_start" value="true"/>
   </node>
+
+
+
 </launch>
+

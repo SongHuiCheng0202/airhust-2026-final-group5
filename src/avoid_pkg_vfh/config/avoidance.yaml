@@ -18,6 +18,10 @@ z_band: 0.30
 min_obstacle_range: 0.25
 max_obstacle_range: 8.0
 
-#/pipeline_denoised为本地系时
+# 【原始代码，已注释保留】
+# #/pipeline_denoised为本地系时
+
+# 【修改后】/pipeline_denoised 已由 pointcloud_hu 统一为 takeoff 坐标，保持零偏移。
+# 节点内部会将原始 odom 减去 O0，与 takeoff 点云对齐。
 world_offset_x: 0.0
 world_offset_y: 0.0

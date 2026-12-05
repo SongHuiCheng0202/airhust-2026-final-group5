@@ -23,3 +23,5 @@ include_directories(
 
 add_executable(mission_node src/mission.cpp)
 target_link_libraries(mission_node ${catkin_LIBRARIES})
+add_dependencies(mission_node ${catkin_EXPORTED_TARGETS})
+

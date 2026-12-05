@@ -1,5 +1,8 @@
 #include <mission_pkg/mission.h>
 
+// 【新增】从真实话题获取一帧带超时的里程计，用于显式锁存 O0。
+#include <ros/topic.h>
+
 #include <clocale>
 #include <cstdlib>
 #include <iostream>
@@ -8,12 +11,12 @@ using std::cout;
 using std::endl;
 
 // ==================== 全局 ====================
+// 全部显性使用takeoff系，避免混乱，然后所有控制函数里面都加了takeoff -> odom的转换。
 int mission_num = 0;
 float if_debug = 1;
 float err_max = 0.25f;
 ros::Time last_request;
 
-// 视觉区三块板（odom 坐标）
 float scan_pts[SCAN_NUM][3] = {
 	{15.0f, 2.0f, VISION_ALTITUDE},
 	{15.0f, 0.0f, VISION_ALTITUDE},
@@ -22,7 +25,7 @@ float scan_pts[SCAN_NUM][3] = {
 float target_img_x = 0;
 float target_img_y = 0;
 
-// 避障航点（odom，相对起飞点；避障区 task x 1~7 → odom 0.5~6.5）
+
 #define AVOID_WP_NUM 6
 float avoid_wps[AVOID_WP_NUM][2] = {
 	{0.5f, 1.0f},
@@ -108,6 +111,23 @@ int main(int argc, char **argv)
 		rate.sleep();
 	}
 
+
+	// 【修改后】若订阅尚未锁存 O0，从真实话题取一帧；最多等待 5 秒，不会无限阻塞。
+	if (!flag_init_position)
+	{
+		const auto first_odom = ros::topic::waitForMessage<nav_msgs::Odometry>(
+			"/mavros/local_position/odom", nh, ros::Duration(5.0));
+		if (first_odom)
+		{
+			local_pos_cb(first_odom);
+		}
+	}
+	if (!flag_init_position)
+	{
+		ROS_ERROR("[INIT] 5 秒内未收到 /mavros/local_position/odom，无法锁存 O0，任务退出");
+		return 1;
+	}
+
 	mavros_msgs::SetMode offb_set_mode;
 	offb_set_mode.request.custom_mode = "OFFBOARD";
 	mavros_msgs::CommandBool arm_cmd;
@@ -139,7 +159,11 @@ int main(int argc, char **argv)
 			last_request = ros::Time::now();
 		}
 
-		if (fabs(local_pos.pose.pose.position.z - ALTITUDE) < 0.2)
+
+		//为了统一起飞系的衡量标准，这里ATTITUDE应该是起飞系的高度，因此这里进行takeoff -> odom的转换。（减掉了init）
+		if (current_state.mode == "OFFBOARD" && current_state.armed &&
+			fabs(local_pos.pose.pose.position.z -
+				 (init_position_z_take_off + ALTITUDE)) < 0.2)
 		{
 			if (ros::Time::now() - last_request > ros::Duration(1.0))
 			{
@@ -237,7 +261,7 @@ int main(int argc, char **argv)
 			}
 			break;
 		}
-
+		// 这三个函数在定义的时候调用了那个环移动函数，在调用的时候统一了起飞系，这里咱不改了~
 		// ========== 3：对准环心 ==========
 		case 3:
 			if (mission_ring_prepare(err_max))
@@ -268,7 +292,7 @@ int main(int argc, char **argv)
 			if (mission_qr_decode(QR_X, QR_Y, ALTITUDE, err_max))
 			{
 				mission_scan_begin();
-				mission_num = 6;
+				mission_num = 7;
 				last_request = ros::Time::now();
 			}
 			break;
@@ -296,9 +320,9 @@ int main(int argc, char **argv)
 				}
 
 				if (mission_select_image(&target_img_x, &target_img_y))
-					mission_num = 7;
-				else
 					mission_num = 8;
+				else
+					mission_num = 9;
 
 				last_request = ros::Time::now();
 			}
@@ -306,12 +330,11 @@ int main(int argc, char **argv)
 
 		// ========== 8：飞到目标板 ==========
 		case 8:
-			if (mission_pos_cruise(target_img_x - init_position_x_take_off,
-								   target_img_y - init_position_y_take_off,
-								   VISION_ALTITUDE, 0, err_max))
+		if (mission_pos_cruise(target_img_x, target_img_y,
+		                       VISION_ALTITUDE, 0, err_max))
 			{
 				ROS_INFO("=== 已到目标图片上方 (%.1f, %.1f) ===", target_img_x, target_img_y);
-				mission_num = 8;
+				mission_num = 9;
 				last_request = ros::Time::now();
 			}
 			break;
@@ -340,3 +363,4 @@ int main(int argc, char **argv)
 	}
 	return 0;
 }
+

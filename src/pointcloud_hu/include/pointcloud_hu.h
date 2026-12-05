@@ -40,7 +40,11 @@ void local_pos_cb(const nav_msgs::Odometry::ConstPtr &msg)
 	local_pos = *msg;
 	tf::quaternionMsgToTF(local_pos.pose.pose.orientation, quat);
 	tf::Matrix3x3(quat).getRPY(roll, pitch, yaw);
-	if (flag_init_position == false && (local_pos.pose.pose.position.z != 0))
+	// 【原始代码，已注释保留】
+	// if (flag_init_position == false && (local_pos.pose.pose.position.z != 0))
+
+	// 【修改后】第一帧真实里程计就是 O0，不能等 z 非零后才锁存。
+	if (!flag_init_position)
 	{
 		init_position_x_take_off = local_pos.pose.pose.position.x;
 		init_position_y_take_off = local_pos.pose.pose.position.y;
@@ -48,6 +52,24 @@ void local_pos_cb(const nav_msgs::Odometry::ConstPtr &msg)
 		init_yaw_take_off = yaw;
 		flag_init_position = true;
 	}
+}
+
+// 【新增】统一坐标边界：takeoff -> 原始 odom，以及原始 odom -> takeoff。
+// O = L + O0；只在目标控制或反馈比较时转换一次。
+template <typename T>
+void to_odom(T &x, T &y, T &z)
+{
+	x += static_cast<T>(init_position_x_take_off);
+	y += static_cast<T>(init_position_y_take_off);
+	z += static_cast<T>(init_position_z_take_off);
+}
+
+template <typename T>
+void to_takeoff(T &x, T &y, T &z)
+{
+	x -= static_cast<T>(init_position_x_take_off);
+	y -= static_cast<T>(init_position_y_take_off);
+	z -= static_cast<T>(init_position_z_take_off);
 }
 
 // 起飞初始位置为平移原点的位置目标。
@@ -62,17 +84,37 @@ bool mission_pos_cruise(float x, float y, float z, float target_yaw, float error
 		mission_pos_cruise_last_position_y = local_pos.pose.pose.position.y;
 		mission_pos_cruise_flag = true;
 	}
+	// 【原始代码，已注释保留】
+	// setpoint_raw.position.x = x + init_position_x_take_off;
+	// setpoint_raw.position.y = y + init_position_y_take_off;
+	// setpoint_raw.position.z = z + init_position_z_take_off;
+
+	// 【修改后】输入为 takeoff，仅转换控制目标副本。
+	float odom_x = x, odom_y = y, odom_z = z;
+	to_odom(odom_x, odom_y, odom_z);
+
 	setpoint_raw.type_mask = /*1 + 2 + 4 */ +8 + 16 + 32 + 64 + 128 + 256 + 512 /*+ 1024 */ + 2048;
 	setpoint_raw.coordinate_frame = 1;
-	setpoint_raw.position.x = x + init_position_x_take_off;
-	setpoint_raw.position.y = y + init_position_y_take_off;
-	setpoint_raw.position.z = z + init_position_z_take_off;
+	setpoint_raw.position.x = odom_x;
+	setpoint_raw.position.y = odom_y;
+	setpoint_raw.position.z = odom_z;
 	setpoint_raw.yaw = target_yaw;
-	ROS_INFO("now (%.2f,%.2f,%.2f,%.2f) to ( %.2f, %.2f, %.2f, %.2f), init_pose(%.2f, %.2f, %.2f, %.2f)", 
-        local_pos.pose.pose.position.x ,local_pos.pose.pose.position.y, local_pos.pose.pose.position.z, yaw * 180.0 / M_PI, 
-        x, y, z, target_yaw * 180.0 / M_PI, 
+	// 【原始代码，已注释保留】原日志把 raw odom 当前位置与 takeoff 目标并排打印。
+	// ROS_INFO("now (%.2f,%.2f,%.2f,%.2f) to ( %.2f, %.2f, %.2f, %.2f), init_pose(%.2f, %.2f, %.2f, %.2f)",
+	//     local_pos.pose.pose.position.x, local_pos.pose.pose.position.y, local_pos.pose.pose.position.z, yaw * 180.0 / M_PI,
+	//     x, y, z, target_yaw * 180.0 / M_PI,
+	//     init_position_x_take_off, init_position_y_take_off, init_position_z_take_off, init_yaw_take_off * 180.0 / M_PI);
+
+	// 【修改后】当前位置、目标和 O0 都明确标注为 raw odom。
+	ROS_INFO("now odom(%.2f,%.2f,%.2f,%.2f) to odom(%.2f,%.2f,%.2f,%.2f), O0 odom(%.2f,%.2f,%.2f), init_yaw(%.2f)",
+        local_pos.pose.pose.position.x, local_pos.pose.pose.position.y, local_pos.pose.pose.position.z, yaw * 180.0 / M_PI,
+        odom_x, odom_y, odom_z, target_yaw * 180.0 / M_PI,
         init_position_x_take_off, init_position_y_take_off, init_position_z_take_off, init_yaw_take_off * 180.0 / M_PI);
-	if (fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max && fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max && fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max && fabs(yaw - target_yaw) < 0.1)
+	// 【原始代码，已注释保留】
+	// if (fabs(local_pos.pose.pose.position.x - x - init_position_x_take_off) < error_max && fabs(local_pos.pose.pose.position.y - y - init_position_y_take_off) < error_max && fabs(local_pos.pose.pose.position.z - z - init_position_z_take_off) < error_max && fabs(yaw - target_yaw) < 0.1)
+
+	// 【修改后】local_pos 与目标副本均为原始 odom。
+	if (fabs(local_pos.pose.pose.position.x - odom_x) < error_max && fabs(local_pos.pose.pose.position.y - odom_y) < error_max && fabs(local_pos.pose.pose.position.z - odom_z) < error_max && fabs(yaw - target_yaw) < 0.1)
 	{
 		ROS_INFO("到达目标点，巡航点任务完成");
 		mission_pos_cruise_flag = false;
@@ -81,27 +123,48 @@ bool mission_pos_cruise(float x, float y, float z, float target_yaw, float error
 	return false;
 }
 
-// 以首次调用时的当前位置为 XY 平移起点；不进行机体航向旋转。
+// 【修改后】接口同样显式使用 takeoff；不再另建“首次调用位置”坐标原点。
 float current_position_cruise_last_position_x = 0;
 float current_position_cruise_last_position_y = 0;
 bool current_position_cruise_flag = false;
 bool current_position_cruise(float x, float y, float z, float target_yaw, float error_max)
 {
-	if (current_position_cruise_flag == false)
-	{
-		current_position_cruise_last_position_x = local_pos.pose.pose.position.x;
-		current_position_cruise_last_position_y = local_pos.pose.pose.position.y;
-		current_position_cruise_flag = true;
-	}
+	// 【原始代码，已注释保留】
+	// if (current_position_cruise_flag == false)
+	// {
+	//     current_position_cruise_last_position_x = local_pos.pose.pose.position.x;
+	//     current_position_cruise_last_position_y = local_pos.pose.pose.position.y;
+	//     current_position_cruise_flag = true;
+	// }
+
+	// 【修改后】调用者直接给 takeoff，函数实现内部转换目标副本。
+	float odom_x = x, odom_y = y, odom_z = z;
+	to_odom(odom_x, odom_y, odom_z);
+
 	// float p_xy = 0.8;
 	setpoint_raw.type_mask = /*1 + 2 + 4 */+ 8 + 16  + 32 + 64 + 128 + 256 + 512 /*+ 1024 */+ 2048;
 	setpoint_raw.coordinate_frame = 1;
-	setpoint_raw.position.x = x + current_position_cruise_last_position_x;
-	setpoint_raw.position.y = y + current_position_cruise_last_position_y;
-	setpoint_raw.position.z = z;
+	// 【原始代码，已注释保留】
+	// setpoint_raw.position.x = x + current_position_cruise_last_position_x;
+	// setpoint_raw.position.y = y + current_position_cruise_last_position_y;
+	// setpoint_raw.position.z = z;
+
+	// 【修改后】目标和反馈统一为原始 odom。
+	setpoint_raw.position.x = odom_x;
+	setpoint_raw.position.y = odom_y;
+	setpoint_raw.position.z = odom_z;
 	setpoint_raw.yaw = target_yaw;
-    ROS_INFO("now (%.2f,%.2f,%.2f,%.2f) to ( %.2f, %.2f, %.2f, %.2f)", local_pos.pose.pose.position.x ,local_pos.pose.pose.position.y, local_pos.pose.pose.position.z, yaw * 180.0 / M_PI, x + current_position_cruise_last_position_x, y + current_position_cruise_last_position_y, z, target_yaw * 180.0 / M_PI);
-	if (fabs(local_pos.pose.pose.position.x - current_position_cruise_last_position_x - x) < error_max && fabs(local_pos.pose.pose.position.y - current_position_cruise_last_position_y - y) < error_max && fabs(local_pos.pose.pose.position.z - z) < error_max && fabs(yaw - target_yaw) < 0.1)
+	// 【原始代码，已注释保留】
+	// ROS_INFO("now (%.2f,%.2f,%.2f,%.2f) to ( %.2f, %.2f, %.2f, %.2f)", local_pos.pose.pose.position.x ,local_pos.pose.pose.position.y, local_pos.pose.pose.position.z, yaw * 180.0 / M_PI, x + current_position_cruise_last_position_x, y + current_position_cruise_last_position_y, z, target_yaw * 180.0 / M_PI);
+
+	// 【修改后】日志明确打印实际发送的 odom 目标。
+    ROS_INFO("now (%.2f,%.2f,%.2f,%.2f) to odom( %.2f, %.2f, %.2f, %.2f)", local_pos.pose.pose.position.x ,local_pos.pose.pose.position.y, local_pos.pose.pose.position.z, yaw * 180.0 / M_PI, odom_x, odom_y, odom_z, target_yaw * 180.0 / M_PI);
+
+	// 【原始代码，已注释保留】
+	// if (fabs(local_pos.pose.pose.position.x - current_position_cruise_last_position_x - x) < error_max && fabs(local_pos.pose.pose.position.y - current_position_cruise_last_position_y - y) < error_max && fabs(local_pos.pose.pose.position.z - z) < error_max && fabs(yaw - target_yaw) < 0.1)
+
+	// 【修改后】
+	if (fabs(local_pos.pose.pose.position.x - odom_x) < error_max && fabs(local_pos.pose.pose.position.y - odom_y) < error_max && fabs(local_pos.pose.pose.position.z - odom_z) < error_max && fabs(yaw - target_yaw) < 0.1)
 	{
 		ROS_INFO("到达目标点，巡航点任务完成");
 		// current_position_cruise_flag = false;
@@ -129,7 +192,11 @@ bool precision_land()
 	}
 	setpoint_raw.position.x = precision_land_init_position_x;
 	setpoint_raw.position.y = precision_land_init_position_y;
-	setpoint_raw.position.z = -0.15;
+	// 【原始代码，已注释保留】
+	// setpoint_raw.position.z = -0.15;
+
+	// 【修改后】原始 odom 高度需要包含 O0_z。
+	setpoint_raw.position.z = -0.15 + init_position_z_take_off;
 	setpoint_raw.type_mask = /*1 + 2 + 4 + 8 + 16 + 32*/ +64 + 128 + 256 + 512 /*+ 1024 + 2048*/;
 	setpoint_raw.coordinate_frame = 1;
     if(ros::Time::now() - precision_land_last_time > ros::Duration(5.0))
@@ -203,6 +270,7 @@ bool d_init_flag = false;
 double d0;
 double d_raw;
 double set_V_max;
+// 底层实现接口：x/y/z 为原始 odom；任务层应显式使用 takeoff 包装接口。
 bool mission_velicity_cruise(float x, float y, float z, float target_yaw, float error_max,float V_max,float A_max)
 {
     double now_distance_x, now_distance_y, now_distance_z;
@@ -318,11 +386,16 @@ void circle_start()
     final_theta = 0.0;
 }
 
+// 【修改后】圆心 cx/cy/cz 显式使用 takeoff；odom 转换只由控制函数内部完成。
 bool mission_circle(double cx, double cy,double cz, double r, double cir_theta0,double V_MAX,double n, double w,double dt = -1.0)
 {
     if (!to_init_point)
     {
-        if (mission_pos_cruise(cx + r*cos(cir_theta0) - init_position_x_take_off, cy + r*sin(cir_theta0) - init_position_y_take_off, cz - init_position_z_take_off, wrapPi(M_PI / 2 + cir_theta0), 0.1))
+        // 【原始代码，已注释保留】
+        // if (mission_pos_cruise(cx + r*cos(cir_theta0) - init_position_x_take_off, cy + r*sin(cir_theta0) - init_position_y_take_off, cz - init_position_z_take_off, wrapPi(M_PI / 2 + cir_theta0), 0.1))
+
+        // 【修改后】圆心和圆周点均为 takeoff，调用者不再手动减 O0。
+        if (mission_pos_cruise(cx + r*cos(cir_theta0), cy + r*sin(cir_theta0), cz, wrapPi(M_PI / 2 + cir_theta0), 0.1))
         {
             to_init_point = true;
 
@@ -351,8 +424,16 @@ bool mission_circle(double cx, double cy,double cz, double r, double cir_theta0,
         return true;
     }
 
-    const double x = local_pos.pose.pose.position.x;
-    const double y = local_pos.pose.pose.position.y;
+    // 【原始代码，已注释保留】
+    // const double x = local_pos.pose.pose.position.x;
+    // const double y = local_pos.pose.pose.position.y;
+
+    // 【修改后】圆心已是 takeoff，因此先把当前反馈转到 takeoff 再计算圆运动。
+    double x = local_pos.pose.pose.position.x;
+    double y = local_pos.pose.pose.position.y;
+    double z = local_pos.pose.pose.position.z;
+    to_takeoff(x, y, z);
+
     const double dx = x - cx;
     const double dy = y - cy;
     const double r_real = std::hypot(dx, dy);
@@ -407,7 +488,11 @@ bool mission_circle(double cx, double cy,double cz, double r, double cir_theta0,
         cir_done = true;
     }
 
-    if (cir_done && mission_pos_cruise(final_x - init_position_x_take_off, final_y - init_position_y_take_off, cz - init_position_z_take_off, final_theta, 0.1) && fabs(v_now) < 0.1) {
+    // 【原始代码，已注释保留】
+    // if (cir_done && mission_pos_cruise(final_x - init_position_x_take_off, final_y - init_position_y_take_off, cz - init_position_z_take_off, final_theta, 0.1) && fabs(v_now) < 0.1) {
+
+    // 【修改后】final_x/y 和 cz 都是 takeoff，由 mission_pos_cruise 内部转 odom。
+    if (cir_done && mission_pos_cruise(final_x, final_y, cz, final_theta, 0.1) && fabs(v_now) < 0.1) {
         cir_final = true;
     }
 
