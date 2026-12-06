@@ -107,7 +107,8 @@
     A：全部显性采用takeoff系处理，然后在实现上转为飞控能听懂的odom。点云odom -> takeoff，主控函数内部odom，外部接受takeoff，避障接受takeoff，并转换为odom处理（实际上是主播真的不懂避障^-^）（注意：这里odom和takeoff是不同的坐标系！飞机刚开始的位置不一定是odom原点，但是一定是takeoff原点！）
 3. 其它的修正：
     1. 所有判断标准加了持续1s的判断，然后避障加了超时处理，并增大了避障的errormax。
-    2. ......
+    2. mission case bug,相对路径问题,模型坐标问题
+    3. ++++++......
 ---
 
 ### 3.3 避障 A：人工势场法（APF）（张雨轩）——`feature/avoid_pkg`
