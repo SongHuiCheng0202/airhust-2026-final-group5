@@ -199,7 +199,7 @@
 ### 坐标系约定
 
 //因为一开始大家没有约定好所以用了不一样的坐标系，所以有一个转换的步骤
-见上：显性takeoff，隐性odom实现
+//见上：显性takeoff，隐性odom实现
 ---
 
 ## 五、运行方式
@@ -212,11 +212,13 @@ cd airhust-2026-final-group5
 source /opt/ros/noetic/setup.zsh
 catkin_make
 
-### 终端 1：仿真（PX4 + Gazebo + MAVROS + 随机布置）
-roslaunch airhust_complete_mission mission.launch
 
-### 终端 2：全部节点（点云 + 避障 + 视觉 + 主控）
+### 方法1：.launch（点云 + 避障 + 视觉 + 主控 + 模型）
 roslaunch mission_pkg team.launch
+
+### 方法2：.sh
+chmod +x master.sh
+./master.sh
 
 ## 六、调试方法
 
