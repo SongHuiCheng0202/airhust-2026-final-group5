@@ -29,8 +29,8 @@ constexpr double kLeaf = 0.08;
 constexpr int kMeanK = 20;
 constexpr double kStddev = 1.0;
 
-// 【新增】内部点云始终使用 Gazebo world；仅在发布出口转换到起飞点相对坐标。
-// takeoff = world - (-9.5, -4.0, 0.1)，轴向与 world/ENU 一致。
+//内部点云始终使用 Gazebo world；仅在发布出口转换到起飞点相对坐标。
+
 constexpr float kWorldToTakeoffX = 9.5f;
 constexpr float kWorldToTakeoffY = 4.0f;
 constexpr float kWorldToTakeoffZ = -0.1f;
@@ -50,10 +50,10 @@ constexpr float kCropMaxX = 7.0f;
 constexpr float kCropMaxY = 0.0f;
 constexpr float kCropMaxZ = 2.0f;
 
-//两侧墙的内表面
-const float kWallY0 = -6.00f;   
-const float kWallY1 = -3.00f;   
-const float kWallIn  = 0.02f;   // 从墙面往里收多少，别超过 0.09（环离墙就 0.095）
+// 两侧墙面向环区的内表面。
+const float kWallY0 = -6.00f;
+const float kWallY1 = -3.10f;
+const float kWallIn  = 0.13f;
 
 //环心高度
 const float kRingZ = 1.20f;     
@@ -124,7 +124,7 @@ void point_publish(const Cloud::ConstPtr& cloud,
                    const ros::Publisher& pub,
                    const std_msgs::Header& header) {
 
-  // 【修改后】沿用输入时间戳，并把输出坐标系明确设为 takeoff。
+  //沿用输入时间戳，并把输出坐标系明确设为 takeoff。
   pointcloud_hu::cloudpoint_msg_set po_msg;
   po_msg.header = header;
   if (po_msg.header.stamp.isZero()) {
@@ -142,11 +142,11 @@ void point_publish(const Cloud::ConstPtr& cloud,
 
     pointcloud_hu::PointWithNote p1;
 
-    // 【修改后】环心与点云一样，在发布出口从 world 转到 takeoff。
+    // 环心与点云一样，在发布出口从 world 转到 takeoff。
     p1.point.x = c[0] + kWorldToTakeoffX;
     p1.point.y = c[1] + kWorldToTakeoffY;
-    p1.point.z = kRingZ + kWorldToTakeoffZ;  // world 1.2 m -> takeoff 1.1 m
-    p1.note = "穿环中心点";
+    p1.point.z = kRingZ + kWorldToTakeoffZ;
+    p1.note = "ring_center";
     po_msg.watpoints.push_back(p1);
 
     ROS_INFO("[ring] point count : %zu  -> takeoff center (%.2f, %.2f, %.2f[I set])",
@@ -208,3 +208,4 @@ int main(int argc, char** argv) {
   ros::spin();
   return 0;
 }
+

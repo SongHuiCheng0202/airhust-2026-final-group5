@@ -57,7 +57,7 @@ float init_position_y_take_off = 0.0f;
 float init_position_z_take_off = 0.0f;
 bool flag_init_position = false;
 
-//odom -> takeoff，L = O - O0。
+// odom -> takeoff，L = O - O0。
 void to_takeoff(float *x, float *y, float *z)
 {
     *x -= init_position_x_take_off;
@@ -79,7 +79,7 @@ void local_pos_cb(const nav_msgs::Odometry::ConstPtr& msg)
 {
     local_pos = *msg;
 
-    // 【新增】第一帧原始 odom 锁存为 O0。
+    //第一帧原始 odom 锁存为 O0。
     if (!flag_init_position)
     {
         init_position_x_take_off = msg->pose.pose.position.x;
@@ -134,7 +134,7 @@ void cloud_cb(const sensor_msgs::PointCloud2::ConstPtr& msg)
     }
 
 
-    // 【修改后】正常 odom 订阅负责锁存 O0；尚未锁存时不用该帧做避障。
+    // 正常 odom 订阅负责锁存 O0；尚未锁存时不用该帧做避障。
     if (!flag_init_position)
     {
         cal_min_distance();

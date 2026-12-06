@@ -2,7 +2,11 @@
 <launch>
     <rosparam command="load" file="$(find pointcloud_hu)/config/pointcloud_hu.yaml" />
 
-    <!-- 【新增】takeoff 原点在 world 中的坐标为 (-9.5, -4.0, 0.1)，轴向与 world 一致。 -->
+    <!-- 【原始代码，已注释保留】
+    <node name="tf_world_to_takeoff" pkg="tf" type="static_transform_publisher"
+          args="-9.5 -4.0 0.1 0 0 0 1 world takeoff 100"/>
+    -->
+    <!-- 【修改后】takeoff 原点 = 模型根出生点 world(-9.5,-4,0.1)，轴向与 world 一致。 -->
     <node name="tf_world_to_takeoff" pkg="tf" type="static_transform_publisher"
           args="-9.5 -4.0 0.1 0 0 0 1 world takeoff 100"/>
 

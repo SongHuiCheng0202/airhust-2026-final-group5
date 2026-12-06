@@ -193,9 +193,12 @@ void ring_cb(const pointcloud_hu::cloudpoint_msg_set::ConstPtr &msg)
   //   ring_raw_z = ring_world_z;
   // }
 
-  // 【修改后】输入和默认值均为 takeoff 高度。
+  // 【修改后】输入和默认值均为 takeoff（模型根原点）高度。
   if (!(ring_raw_z > 0.3f && ring_raw_z < 2.0f))
   {
+    // 【原始代码，已注释保留】
+    // ring_raw_z = ring_world_z - start_world_z;
+    // 【修改后】takeoff z=0 在模型根，环心 world 1.2 m 对应 takeoff 1.1 m。
     ring_raw_z = ring_world_z - start_world_z;
   }
 
@@ -468,7 +471,10 @@ void load_params(ros::NodeHandle &nh)
   // ring_raw_z = ring_world_z;
   // ring_lock_z = ring_world_z;
 
-  // 【修改后】点云环心使用 takeoff 高度；固定 world 航点仍保留 ring_world_z。
+  // 【原始代码，已注释保留】
+  // ring_raw_z = ring_world_z - start_world_z;
+  // ring_lock_z = ring_world_z - start_world_z;
+  // 【修改后】takeoff z=0 在模型根，环心 world 1.2 m 对应 takeoff 1.1 m。
   ring_raw_z = ring_world_z - start_world_z;
   ring_lock_z = ring_world_z - start_world_z;
 
@@ -632,8 +638,11 @@ int main(int argc, char **argv)
     // 【原始代码，已注释保留】
     // if (fabs(local_pos.pose.pose.position.z - altitude) < 0.2)
 
-    // 【修改后】altitude 是起飞点相对高度，与原始 odom 比较时要加 O0_z。
-    if (fabs(local_pos.pose.pose.position.z - altitude - local0_z) < 0.2)
+    // 【原始代码，已注释保留】
+    // if (fabs(local_pos.pose.pose.position.z - altitude - local0_z) < 0.2)
+    // 【修改后】altitude 是 takeoff（模型根原点）高度；raw 目标为 altitude+O0_z。
+    if (fabs(local_pos.pose.pose.position.z -
+             (altitude + local0_z)) < 0.2)
     {
       if (ros::Time::now() - last_request > ros::Duration(takeoff_hold_sec))
       {

@@ -27,6 +27,8 @@ float target_img_y = 0;
 
 
 #define AVOID_WP_NUM 6
+#define AVOID_WP_TIMEOUT 5.0  // 每个避障航点的最长等待时间，超时进入下一航点
+#define AVOID_ERR_MAX 0.3f    // 避障到位误差；其他航点仍使用 err_max
 float avoid_wps[AVOID_WP_NUM][2] = {
 	{0.5f, 1.0f},
 	{2.0f, 1.0f},
@@ -36,8 +38,7 @@ float avoid_wps[AVOID_WP_NUM][2] = {
 	{7.0f, 1.0f}};
 
 // 环区降级点（无点云时用）
-#define RING_FALLBACK_X 9.5f
-#define RING_FALLBACK_Y -0.5f
+// 统一在 mission.h 定义为随机环心范围中点 (9.75,-0.5)，供环区函数实际使用。
 
 // 二维码位置
 #define QR_X 13.0f
@@ -49,6 +50,10 @@ void print_param()
 	cout << "err_max: " << err_max << endl;
 	cout << "ALTITUDE: " << ALTITUDE << endl;
 	cout << "VISION_ALTITUDE: " << VISION_ALTITUDE << endl;
+	cout << "MISSION_V_MAX: " << MISSION_V_MAX << " m/s" << endl;
+	cout << "MISSION_A_MAX: " << MISSION_A_MAX << " m/s^2" << endl;
+	cout << "AVOID_ERR_MAX: " << AVOID_ERR_MAX << " m" << endl;
+	cout << "AVOID_WP_TIMEOUT: " << AVOID_WP_TIMEOUT << " s" << endl;
 	cout << "if_debug: " << if_debug << endl;
 }
 
@@ -160,20 +165,14 @@ int main(int argc, char **argv)
 		}
 
 
-		//为了统一起飞系的衡量标准，这里ATTITUDE应该是起飞系的高度，因此这里进行takeoff -> odom的转换。（减掉了init）
+		bool takeoff_pose_arrived = mission_pos_cruise(0, 0, ALTITUDE, 0, err_max);
 		if (current_state.mode == "OFFBOARD" && current_state.armed &&
-			fabs(local_pos.pose.pose.position.z -
-				 (init_position_z_take_off + ALTITUDE)) < 0.2)
+			takeoff_pose_arrived && ros::Time::now() - last_request > ros::Duration(1.0))
 		{
-			if (ros::Time::now() - last_request > ros::Duration(1.0))
-			{
-				mission_num = 1;
-				last_request = ros::Time::now();
-				break;
-			}
+			mission_num = 1;
+			last_request = ros::Time::now();
+			break;
 		}
-
-		mission_pos_cruise(0, 0, ALTITUDE, 0, err_max);
 		mavros_setpoint_pos_pub.publish(setpoint_raw);
 		ros::spinOnce();
 		rate.sleep();
@@ -243,14 +242,38 @@ int main(int argc, char **argv)
 		case 2:
 		{
 			static int awp = 0;
+			static ros::Time avoid_wp_start(0);
 			if (awp < AVOID_WP_NUM)
 			{
-				if (mission_avoid_cruise(avoid_wps[awp][0], avoid_wps[awp][1],
-										 ALTITUDE, 0, err_max))
+				ros::Time now = ros::Time::now();
+				if (avoid_wp_start.isZero())
 				{
-					ROS_INFO("避障航点 %d (%.1f, %.1f) 到达", awp,
-							 avoid_wps[awp][0], avoid_wps[awp][1]);
+					avoid_wp_start = now;
+					ROS_INFO("开始避障航点 %d，超时时间 %.1f s", awp, AVOID_WP_TIMEOUT);
+				}
+
+				bool reached = mission_avoid_cruise(avoid_wps[awp][0], avoid_wps[awp][1],
+											   ALTITUDE, 0, AVOID_ERR_MAX);
+				double elapsed = (now - avoid_wp_start).toSec();
+
+
+				// 加上超时判断，未到位持续 5 秒也进入下一航点，避免永久卡住
+				// 避障提升errormax，因为模型可能生成在预定航点然后一直卡那
+				if (reached || elapsed >= AVOID_WP_TIMEOUT)
+				{
+					if (reached)
+					{
+						ROS_INFO("避障航点 %d (%.1f, %.1f) 到达", awp,
+								 avoid_wps[awp][0], avoid_wps[awp][1]);
+					}
+					else
+					{
+						ROS_WARN("避障航点 %d 等待 %.1f s 未到位，超时进入下一航点",
+								 awp, AVOID_WP_TIMEOUT);
+					}
 					awp++;
+					avoid_wp_start = ros::Time(0);
+					mission_reset_navigation_state();
 				}
 			}
 			else
@@ -363,4 +386,3 @@ int main(int argc, char **argv)
 	}
 	return 0;
 }
-

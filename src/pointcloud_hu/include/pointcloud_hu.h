@@ -13,6 +13,10 @@
 #include <math.h>
 
 #define ALTITUDE 0.8f
+// 【原始代码，已注释保留】
+// 【新增】takeoff z=0 位于地面；模型根出生高度为 world z=0.1。
+// constexpr float kPointcloudTakeoffSpawnRootZ = 0.1f;
+// 【修改后】takeoff z=0 回到模型根，odom↔takeoff 为纯平移；世界系偏移只在 cloudpoint.cpp 里出现。
 
 mavros_msgs::PositionTarget setpoint_raw;
 
@@ -55,7 +59,11 @@ void local_pos_cb(const nav_msgs::Odometry::ConstPtr &msg)
 }
 
 // 【新增】统一坐标边界：takeoff -> 原始 odom，以及原始 odom -> takeoff。
+// 【原始代码，已注释保留】
 // O = L + O0；只在目标控制或反馈比较时转换一次。
+// z += static_cast<T>(init_position_z_take_off);
+// z -= static_cast<T>(init_position_z_take_off);
+// 【修改后】takeoff z=0 在模型根，与 O0 锁存点重合，三轴均为纯平移；只在目标或反馈边界转换一次。
 template <typename T>
 void to_odom(T &x, T &y, T &z)
 {
@@ -195,7 +203,9 @@ bool precision_land()
 	// 【原始代码，已注释保留】
 	// setpoint_raw.position.z = -0.15;
 
-	// 【修改后】原始 odom 高度需要包含 O0_z。
+	// 【原始代码，已注释保留】
+	// setpoint_raw.position.z = -0.15 + init_position_z_take_off;
+	// 【修改后】takeoff z=0 在模型根，纯平移到 raw odom。
 	setpoint_raw.position.z = -0.15 + init_position_z_take_off;
 	setpoint_raw.type_mask = /*1 + 2 + 4 + 8 + 16 + 32*/ +64 + 128 + 256 + 512 /*+ 1024 + 2048*/;
 	setpoint_raw.coordinate_frame = 1;
