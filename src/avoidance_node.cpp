@@ -101,9 +101,26 @@ geometry_msgs::Vector3 AvoidanceNode::calculateAPF(const Eigen::Vector3d& curren
                     goal_factor = std::pow(dist_to_goal / goal_threshold_, 2.0); 
                 }
 
-                double mag = k_rep_ * (1.0 / dist_to_obs - 1.0 / safe_distance_) * (1.0 / (dist_to_obs * dist_to_obs)) * goal_factor;
-                if (mag > max_force_ * 1.5) mag = max_force_ * 1.5;
-                
+                // ================== 升级：双层连续斥力 ==================
+  double inner_dist = 0.8; // 内层临界距离
+  double k_rep_inner = 20.0; // 内层斥力增益
+
+  // 1. 计算外层斥力（常规平滑势场）
+  double f_outer = k_rep_ * (1.0 / dist_to_obs - 1.0 / safe_distance_) * (1.0 / (dist_to_obs * dist_to_obs));
+
+ // 2. 计算内层斥力（近距离叠加，保证在 inner_dist 处为 0，实现连续）
+ double f_inner = 0.0;
+ if (dist_to_obs < inner_dist) {
+    // 使用平方项保证一阶导数平滑
+    f_inner = k_rep_inner * std::pow((1.0 / dist_to_obs - 1.0 / inner_dist), 2.0);
+ }
+
+// 3. 总斥力 = 外层 + 内层，并乘以目标距离衰减因子
+double mag = (f_outer + f_inner) * goal_factor;
+
+// 4. 安全限幅（防止极端情况）
+if (mag > max_force_ * 1.5) mag = max_force_ * 1.5;
+// =======================================================
                 f_rep += dir * mag;
 
                 // 切向力
