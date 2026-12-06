@@ -55,11 +55,12 @@ target_link_libraries(cloudpoint
   ${catkin_LIBRARIES}
 )
 
-add_executable(template src/template.cpp)
-add_dependencies(template
-  ${${PROJECT_NAME}_EXPORTED_TARGETS}
-  ${catkin_EXPORTED_TARGETS}
-)
-target_link_libraries(template
-  ${catkin_LIBRARIES}
-)
+#add_executable(template src/template.cpp)
+#add_dependencies(template
+#  ${${PROJECT_NAME}_EXPORTED_TARGETS}
+#  ${catkin_EXPORTED_TARGETS}
+#)
+
+#target_link_libraries(template
+#  ${catkin_LIBRARIES}
+#)
